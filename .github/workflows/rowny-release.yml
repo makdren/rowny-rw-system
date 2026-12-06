@@ -1,0 +1,61 @@
+name: Сборки RW System для Rowny VPN
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Первый выпуск в новом пакете GHCR
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: rowny-rw-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ${{ vars.ROWNY_PLATFORM == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Вход в GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Проверка и выпуск сборки
+        env:
+          PLATFORM: ${{ vars.ROWNY_PLATFORM || 'linux/amd64' }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          namespace="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          repo="ghcr.io/$namespace"
+          dir="$(mktemp -d "$RUNNER_TEMP/rowny-release.XXXXXX")"
+          config="$dir/rowny-update.toml"
+          cp rowny-core.patch "$dir/"
+          python3 rowny-update.py --config "$config" init --image-repo "$repo" --platform "$PLATFORM" --publish
+          args=(update)
+          if [[ "$BOOTSTRAP" == true ]]; then
+            args+=(--bootstrap)
+          fi
+          python3 rowny-update.py --config "$config" "${args[@]}"
+          {
+            printf '### Канал RW System для Rowny VPN\n\n'
+            printf 'Панель проверяет готовые образы в %s:main.\n\n' "$repo"
+            printf '~~~dotenv\n'
+            printf 'SN_IMAGE_REPO=%s\nSN_UPDATE_REGISTRY=https://ghcr.io\n' "$repo"
+            printf 'SN_UPDATE_REPOSITORY=%s\nSN_UPDATE_TAG=main\n' "$namespace"
+            printf '~~~\n'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,2425 @@
+diff --git a/contrib/rowny-update/README.md b/contrib/rowny-update/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5011989d92a4431719b80fb010fcd1deb952137
+--- /dev/null
++++ b/contrib/rowny-update/README.md
+@@ -0,0 +1,84 @@
++# Обновление RW System с входом Rowny VPN
++
++Штатный updater умеет брать сборки из отдельного реестра. Держите установочный Git-клон RW System на официальной ветке, а патч накладывайте при сборке образа. Тогда CLI получает обновления через обычный fast-forward, а админка проверяет тот же канал образов Rowny. Внешний ZIP-модуль уведомлений обновляется отдельно.
++
++Если хотите готовить обновления из браузера, используйте отдельный комплект GitHub Actions. [Инструкция для веб-обновлений](web/README.md)
++
++## Настроить один раз
++
++Распакуйте комплект на Linux-машине с Python 3.11+, Git, Docker и Buildx. Войдите в GHCR и укажите свой репозиторий. По умолчанию архитектура определяется по Docker. Если машина сборки и сервер панели различаются, укажите --platform linux/amd64 или --platform linux/arm64.
++
++~~~sh
++docker login ghcr.io
++python3 rowny-update.py init --image-repo ghcr.io/your-owner/rowny-rw-system --publish
++python3 rowny-update.py update --check
++~~~
++
++Параметры сохраняются в rowny-update.toml рядом со скриптом. Флаг --publish разрешает отправку проверенных образов в выбранный репозиторий. Для локальной сборки запустите init без этого флага. Проверка с --check читает версии из реестра без сборки и публикации.
++
++## Подготовить очередное обновление
++
++~~~sh
++python3 rowny-update.py update
++~~~
++
++Команда сверяет коммит с опубликованным образом RW System, при необходимости сама клонирует исходники, накладывает патч и проверяет миграции и запуск на отдельной PostgreSQL. Если канал уже содержит тот же коммит с тем же патчем, сборка пропускается. При конфликте, недоступном реестре или ошибке проверки действующий образ остаётся доступен.
++
++### Проверять по расписанию
++
++Если комплект распакован в ~/.config/rowny-rw и команда update один раз прошла вручную, можно включить пользовательский таймер systemd. Он проверяет новые выпуски примерно раз в час. Перезапуск рабочей панели остаётся отдельным действием.
++
++~~~sh
++mkdir -p ~/.config/systemd/user
++cp ~/.config/rowny-rw/rowny-rw-sync.service ~/.config/rowny-rw/rowny-rw-sync.timer ~/.config/systemd/user/
++systemctl --user daemon-reload
++systemctl --user enable --now rowny-rw-sync.timer
++journalctl --user -u rowny-rw-sync.service
++~~~
++
++## Собрать конкретный коммит вручную
++
++На машине сборки нужны полный Git-клон RW System, Python 3.11+ и Docker с поддержкой сборки для архитектуры сервера. Возьмите rowny-update.py и rowny-core.patch из архива обновлений и держите их рядом. Чтобы подготовить конкретную версию, передайте её тег или коммит через --ref.
++
++~~~sh
++git -C ./STEALTHNET-RW-SYSTEM fetch origin main
++python3 rowny-update.py prepare \
++  --repo ./STEALTHNET-RW-SYSTEM --ref origin/main --worktree ./rw-rowny-build
++python3 rowny-update.py build \
++  --worktree ./rw-rowny-build --image-repo ghcr.io/your-owner/rowny-rw-system \
++  --platform linux/amd64
++~~~
++
++Подставьте свой namespace GHCR строчными буквами. Для ARM используйте linux/arm64. Команда prepare сохраняет официальный клон и создаёт отдельный worktree. Конфликт патча останавливает подготовку и остаётся виден в этом worktree. Для следующей версии используйте новый путь, например с коротким SHA исходников.
++
++Команда build применяет миграции на отдельной тестовой PostgreSQL, запускает образ, ожидает /api/health и проверяет наличие OAuth Rowny. Чтобы выпустить проверенную сборку, войдите в GHCR с правом записи и добавьте к команде build флаг --push. Тег main обновляется последним. Запускайте публикацию в один поток. Реестр должен быть доступен панели для чтения без входа, поскольку её проверка обновлений обращается к API реестра напрямую.
++
++## Переключить установленную панель на канал Rowny
++
++Сначала выпустите образ для официального коммита, который получит команда stealthnet update. В deploy/.env существующей установки один раз задайте адреса одного и того же репозитория.
++
++~~~dotenv
++SN_IMAGE_REPO=ghcr.io/your-owner/rowny-rw-system
++SN_UPDATE_REGISTRY=https://ghcr.io
++SN_UPDATE_REPOSITORY=your-owner/rowny-rw-system
++SN_UPDATE_TAG=main
++~~~
++
++Замените уже заданные значения в файле, если они есть. Сохраняйте имеющийся SN_IMAGE до завершения штатного обновления. Он указывает на текущий образ и нужен помощнику для отката. Сначала публикуйте готовую сборку в канале Rowny, затем обновляйте через «Настройки → Обновления». Для первого переключения канала или обновления из терминала на чистом установочном клоне используйте проверку host-update.
++
++~~~sh
++sudo python3 rowny-update.py host-update \
++  --install-dir /opt/stealthnet-rw --image-repo ghcr.io/your-owner/rowny-rw-system
++~~~
++
++Подставьте путь к установленной панели. Команда проверяет доступность текущего образа, скачивает сборку Rowny для нового коммита и сверяет её метку. Затем запускает штатное обновление. Если сборки нет, команда останавливается до вызова установщика. Как и в официальной поставке, помощник сохраняет копию базы и конфигурации и предварительно прогоняет миграции на копии базы. Кнопка обновления в админке использует тот же реестр.
++
++Чтобы сократить команду на сервере до sudo python3 rowny-update.py host-update, один раз выполните init с --image-repo и --install-dir или добавьте install_dir в существующий rowny-update.toml.
++
++Если предыдущий патч вносился в сам установочный клон, fast-forward может быть невозможен. Примените настройки канала перезапуском текущего образа через sudo stealthnet restart, затем обновите образ через админку. Для использования CLI в дальнейшем установочный клон должен снова отслеживать официальную ветку. Локальные изменения в чужих файлах установки следует сохранить до синхронизации клона.
++
++Если нужна повторная сборка на том же upstream-коммите, используйте обновление из админки. Установщик CLI может уже использовать тег sha-<upstream> напрямую, поэтому опубликованный тег для этого коммита сохраняется. Админка выбирает новый проверенный образ по main.
++
++## Совместимость с прежним патчем
++
++Отдельный журнал rowny_schema_migrations оставляет номера миграций RW System под управлением upstream. При обновлении точно известные записи прежних миграций 1070 и 1080 удаляются из журнала SQLx. Таблицы, выданные объявления и настройка включения OAuth сохраняются. Миграции RW System продолжаются штатно. Неизвестная запись остаётся на месте, поэтому несовместимая миграция останавливает обновление на копии базы.
+diff --git a/contrib/rowny-update/rowny-rw-sync.service b/contrib/rowny-update/rowny-rw-sync.service
+new file mode 100644
+index 0000000000000000000000000000000000000000..d502355143ccdbfed49de041c08084cd2926526a
+--- /dev/null
++++ b/contrib/rowny-update/rowny-rw-sync.service
+@@ -0,0 +1,7 @@
++[Unit]
++Description=Build checked RW System releases for Rowny VPN
++
++[Service]
++Type=oneshot
++WorkingDirectory=%h/.config/rowny-rw
++ExecStart=/usr/bin/python3 %h/.config/rowny-rw/rowny-update.py update
+diff --git a/contrib/rowny-update/rowny-rw-sync.timer b/contrib/rowny-update/rowny-rw-sync.timer
+new file mode 100644
+index 0000000000000000000000000000000000000000..b07eed7f2161cf7012f064dc8d72d72b44fa2d9b
+--- /dev/null
++++ b/contrib/rowny-update/rowny-rw-sync.timer
+@@ -0,0 +1,10 @@
++[Unit]
++Description=Check for a published RW System update every hour
++
++[Timer]
++OnCalendar=hourly
++Persistent=true
++RandomizedDelaySec=10m
++
++[Install]
++WantedBy=timers.target
+diff --git a/contrib/rowny-update/rowny-update.py b/contrib/rowny-update/rowny-update.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..64e84b839ab3b145a5b930a0a2c8b559bbf67f96
+--- /dev/null
++++ b/contrib/rowny-update/rowny-update.py
+@@ -0,0 +1,426 @@
++#!/usr/bin/env python3
++"""Prepare and test an RW System image with the Rowny patch."""
++
++import argparse
++import base64
++import hashlib
++import json
++import os
++import re
++import secrets
++import subprocess
++import sys
++import time
++import tomllib
++from contextlib import contextmanager
++from datetime import datetime, timezone
++from pathlib import Path
++
++UPSTREAM = "https://github.com/STEALTHNET-APP/STEALTHNET-RW-SYSTEM.git"
++UPSTREAM_IMAGE = "ghcr.io/stealthnet-app/stealthnet-rw-system"
++UPSTREAM_LABEL = "io.rowny.rw.upstream"
++PATCH_LABEL = "io.rowny.rw.patch"
++REVISION_LABEL = "org.opencontainers.image.revision"
++PLATFORMS = ("linux/amd64", "linux/arm64")
++
++
++def run(*args, cwd=None, read=False, check=True, quiet=False, env=None):
++    return subprocess.run(
++        args, cwd=cwd, check=check, text=True, capture_output=read or quiet, env=env,
++    )
++
++
++def git(repo, *args):
++    return run("git", *args, cwd=repo, read=True).stdout.strip()
++
++
++def prepare(repo, ref, patch, worktree):
++    source = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
++    if worktree.exists():
++        raise ValueError(f"Путь уже существует: {worktree}")
++    if not patch.is_file():
++        raise ValueError(f"Патч не найден: {patch}")
++    run("git", "worktree", "add", "--detach", str(worktree), source, cwd=repo)
++    if run("git", "apply", "--index", "--3way", str(patch), cwd=worktree, check=False).returncode:
++        raise ValueError(f"Патч требует ручного переноса. Конфликты остались в {worktree}.")
++    run(
++        "git", "-c", "user.name=Rowny VPN builds", "-c", "user.email=builds@rowny.invalid",
++        "commit", "-m", f"Add Rowny features to RW System {source}", cwd=worktree,
++    )
++    print(f"Исходники готовы: {worktree} ({git(worktree, 'rev-parse', 'HEAD')})", flush=True)
++
++
++def image_source(worktree):
++    if git(worktree, "status", "--porcelain"):
++        raise ValueError("Закоммитьте разрешённые правки в отдельном worktree перед сборкой.")
++    if git(worktree, "rev-parse", "--is-shallow-repository") != "false":
++        raise ValueError("Нужна полная история Git для номера сборки RW System.")
++    lineage = git(worktree, "rev-list", "--parents", "-n", "1", "HEAD").split()
++    if len(lineage) != 2:
++        raise ValueError("Сборка должна состоять из одного коммита патча поверх коммита RW System.")
++    revision, source = lineage
++    git(worktree, "grep", "-q", "/auth/oauth/native/start/", revision, "--",
++        "crates/sn-server/src/routes/client_oauth.rs")
++    git(worktree, "cat-file", "-e", f"{revision}:crates/sn-store/src/rowny_schema_v1.sql")
++    manifest = tomllib.loads((worktree / "Cargo.toml").read_text(encoding="utf-8"))
++    prefix, _, _ = manifest["workspace"]["package"]["version"].rpartition(".")
++    version = f"{prefix}.{git(worktree, 'rev-list', '--count', source)}"
++    return revision, source, version
++
++
++def wait_for(*command):
++    deadline = time.monotonic() + 75
++    while True:
++        result = run(*command, check=False, quiet=True)
++        if result.returncode == 0:
++            return result.stdout.strip()
++        if time.monotonic() >= deadline:
++            raise RuntimeError(f"Проверка контейнера не прошла: {' '.join(command)}")
++        time.sleep(2)
++
++
++def smoke(image):
++    network = f"rowny-check-{secrets.token_hex(6)}"
++    database = f"{network}-db"
++    app = f"{network}-app"
++    password = secrets.token_hex(24)
++    url = f"postgresql://stealthnet:{password}@postgres:5432/stealthnet"
++    key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
++    run("docker", "network", "create", network, quiet=True)
++    try:
++        run("docker", "run", "-d", "--name", database, "--network", network,
++            "--network-alias", "postgres", "-e", "POSTGRES_USER=stealthnet",
++            "-e", "POSTGRES_DB=stealthnet", "-e", f"POSTGRES_PASSWORD={password}",
++            "postgres:16-alpine", quiet=True)
++        wait_for("docker", "exec", database, "pg_isready", "-h", "127.0.0.1",
++                 "-U", "stealthnet", "-d", "stealthnet")
++        env = ("-e", f"DATABASE_URL={url}", "-e", f"SN_SECRET_KEY={key}",
++               "-e", "SN_PUBLIC_URL=https://rowny-test.example",
++               "-e", "SN_RUN_WORKER=false", "-e", "SN_RUN_BOT=false",
++               "-e", "SN_UPDATE_CHECK=false")
++        migration = run("docker", "run", "--rm", "--network", network, *env,
++                        image, "migrate", check=False, quiet=True)
++        if migration.returncode:
++            raise RuntimeError("Образ не смог применить миграции к тестовой базе.")
++        run("docker", "run", "-d", "--name", app, "--network", network, *env, image, quiet=True)
++        wait_for("docker", "exec", app, "curl", "-fsS", "http://127.0.0.1:8080/api/health")
++        site = json.loads(wait_for(
++            "docker", "exec", app, "curl", "-fsS", "http://127.0.0.1:8080/api/public/site",
++        ))
++        if site.get("oauth_native") is not False:
++            raise RuntimeError("В запущенном образе отсутствует проверяемый модуль OAuth Rowny.")
++    finally:
++        run("docker", "rm", "-f", "-v", app, database, check=False, quiet=True)
++        run("docker", "network", "rm", network, check=False, quiet=True)
++
++
++def publish_image(candidate, repository, source, *, verify_channel=None):
++    run("docker", "push", candidate)
++    if verify_channel is not None:
++        verify_channel()
++    cli_tag = f"{repository}:sha-{source}"
++    old = run("docker", "manifest", "inspect", cli_tag, read=True, check=False)
++    if old.returncode:
++        if not missing_image(old.stderr):
++            raise RuntimeError("Не удалось проверить тег сборки для CLI. Тег main оставлен прежним.")
++        run("docker", "tag", candidate, cli_tag)
++        run("docker", "push", cli_tag)
++    else:
++        # A stock installation may refer to this tag directly. Replacing it
++        # in place can make Compose recreate the app outside the migration check.
++        print(f"Тег {cli_tag} уже опубликован. Повторную сборку получит обновление из админки.")
++    channel = f"{repository}:main"
++    run("docker", "tag", candidate, channel)
++    run("docker", "push", channel)
++
++
++def check_repository(repository):
++    if not isinstance(repository, str) or not re.fullmatch(
++        r"ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*", repository,
++    ):
++        raise ValueError("Укажите собственный репозиторий образов ghcr.io/<владелец>/<имя>.")
++    if repository == UPSTREAM_IMAGE:
++        raise ValueError("Для сборок Rowny требуется отдельный репозиторий образов.")
++
++
++def build(worktree, repository, platform, push, *, patch_digest=None, verify_channel=None):
++    check_repository(repository)
++    revision, source, version = image_source(worktree)
++    candidate = f"{repository}:sha-{revision}"
++    built_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
++    labels = ["--label", f"{UPSTREAM_LABEL}={source}"]
++    if patch_digest:
++        labels.extend(("--label", f"{PATCH_LABEL}={patch_digest}"))
++    ci_repository = os.environ.get("GITHUB_REPOSITORY", "")
++    if os.environ.get("GITHUB_ACTIONS") == "true" and repository == f"ghcr.io/{ci_repository.lower()}":
++        labels.extend(("--label", f"org.opencontainers.image.source=https://github.com/{ci_repository}"))
++    run("docker", "build", "--platform", platform, "--tag", candidate,
++        *labels,
++        "--build-arg", f"SN_COMMIT={revision}", "--build-arg", f"SN_VERSION={version}",
++        "--build-arg", f"SN_BUILT_AT={built_at}", ".", cwd=worktree)
++    smoke(candidate)
++    if push:
++        publish_image(candidate, repository, source, verify_channel=verify_channel)
++    print(f"Образ проверен: {candidate}", flush=True)
++    return candidate
++
++
++def missing_image(message):
++    detail = message.lower()
++    return not any(word in detail for word in ("unauthorized", "denied", "forbidden")) and any(
++        word in detail for word in ("manifest unknown", "no such manifest", "not found")
++    )
++
++
++def registry_labels(image, platform, *, missing_ok=False):
++    result = run("docker", "buildx", "imagetools", "inspect", image,
++                 "--format", "{{json .Image}}", read=True, check=False)
++    if result.returncode:
++        if missing_ok and missing_image(result.stderr):
++            return None
++        raise RuntimeError(f"Не удалось прочитать образ {image}. Проверьте доступ к реестру и Docker Buildx.")
++    info = json.loads(result.stdout)
++    if not isinstance(info, dict):
++        raise ValueError(f"Реестр вернул неполные метаданные для {image}.")
++    os_name, arch = platform.split("/")
++    if "config" not in info:
++        info = info.get(platform) or info.get(platform + "/v8") or {}
++    if info.get("os") != os_name or info.get("architecture") != arch:
++        raise ValueError(f"В {image} отсутствует сборка для {platform}.")
++    return info["config"].get("Labels") or {}
++
++
++def patch_checksum(path):
++    # The bundle may be unpacked with different text line endings.
++    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
++
++
++def prepared_tree(repo, source, patch, builds, checksum):
++    builds.mkdir(parents=True, exist_ok=True)
++    worktree = builds / f"{source[:12]}-{checksum[:12]}"
++    if not worktree.exists():
++        prepare(repo, source, patch, worktree)
++    if image_source(worktree)[1] != source:
++        raise ValueError(f"Готовый worktree не соответствует исходникам {source}: {worktree}")
++    return worktree
++
++
++def sync(repo, patch, builds, repository, platform, push):
++    check_repository(repository)
++    run("git", "fetch", "origin", "main", cwd=repo)
++    source = git(repo, "rev-parse", "FETCH_HEAD^{commit}")
++    changes = patch_checksum(patch)
++    worktree = prepared_tree(repo, source, patch, builds, changes)
++    build(worktree, repository, platform, push, patch_digest=changes)
++
++
++@contextmanager
++def update_lock(path):
++    with path.open("a+b") as lock:
++        lock.seek(0)
++        try:
++            if os.name == "nt":
++                import msvcrt
++                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
++            else:
++                import fcntl
++                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except OSError as error:
++            raise RuntimeError("Обновление уже выполняется или файл блокировки недоступен.") from error
++        yield
++
++
++def init_config(path, repository, platform, publish, install_dir=None):
++    check_repository(repository)
++    with path.open("x", encoding="utf-8") as file:
++        file.write(
++            f'image_repo = "{repository}"\nplatform = "{platform}"\n'
++            f'publish = {str(publish).lower()}\n'
++            'repo = "STEALTHNET-RW-SYSTEM"\nbuilds = "builds"\npatch = "rowny-core.patch"\n'
++        )
++        if install_dir is not None:
++            file.write(f"install_dir = {json.dumps(str(install_dir.resolve()), ensure_ascii=False)}\n")
++    print(f"Настройки сохранены в {path}.")
++
++
++def configured_platform(value):
++    if value == "auto":
++        value = run("docker", "info", "--format", "{{.OSType}}/{{.Architecture}}", read=True).stdout.strip()
++        value = {"linux/x86_64": "linux/amd64", "linux/aarch64": "linux/arm64"}.get(value, value)
++    if value not in PLATFORMS:
++        raise ValueError("Укажите в конфигурации linux/amd64 или linux/arm64.")
++    return value
++
++
++def read_config(config_file):
++    try:
++        with config_file.open("rb") as file:
++            return tomllib.load(file)
++    except FileNotFoundError as error:
++        raise ValueError(f"Файл {config_file} отсутствует. Сначала выполните команду init.") from error
++
++
++def update(config_file, *, check_only=False, bootstrap=False):
++    config = read_config(config_file)
++    repository = config.get("image_repo")
++    check_repository(repository)
++    push = config.get("publish", False)
++    if not isinstance(push, bool):
++        raise ValueError("Поле publish должно иметь значение true или false.")
++    if bootstrap and (check_only or not push):
++        raise ValueError("Первый выпуск требует включённой публикации.")
++    platform = configured_platform(config.get("platform", "auto"))
++    root = config_file.parent
++    with update_lock(config_file.with_suffix(".lock")):
++        refresh_release(
++            root / config.get("repo", "STEALTHNET-RW-SYSTEM"),
++            root / config.get("patch", "rowny-core.patch"),
++            root / config.get("builds", "builds"),
++            repository, platform, push, check_only=check_only, bootstrap=bootstrap,
++        )
++
++
++def verify_channel_source(repo, source, current):
++    if current is None:
++        return
++    previous = current.get(UPSTREAM_LABEL, "")
++    if not re.fullmatch("[0-9a-f]{40}", previous):
++        raise ValueError("У текущего образа нет метки исходников Rowny. Проверьте адрес канала.")
++    if run("git", "merge-base", "--is-ancestor", previous, source, cwd=repo, check=False).returncode:
++        raise ValueError("Канал Rowny уже содержит более новые или несовместимые исходники.")
++
++
++def refresh_release(repo, patch, builds, repository, platform, push, *, check_only=False, bootstrap=False):
++    checksum = patch_checksum(patch)
++    official = registry_labels(f"{UPSTREAM_IMAGE}:main", "linux/amd64")
++    source = official.get(REVISION_LABEL, "")
++    if not re.fullmatch("[0-9a-f]{40}", source):
++        raise ValueError("У официального образа RW System отсутствует контрольный коммит.")
++    channel = f"{repository}:main"
++    current = registry_labels(channel, platform, missing_ok=True) if (push or check_only) and not bootstrap else None
++    if current and current.get(UPSTREAM_LABEL) == source and current.get(PATCH_LABEL) == checksum:
++        print(f"Канал Rowny уже содержит сборку {source[:12]} с текущим патчем.")
++        return
++    if check_only:
++        print(f"Официальная сборка {source[:12]} ещё не выпущена в канале Rowny с текущим патчем.")
++        return
++    if repo.exists():
++        if git(repo, "remote", "get-url", "origin").removesuffix(".git") != UPSTREAM.removesuffix(".git"):
++            raise ValueError(f"Origin клона {repo} должен указывать на официальный RW System.")
++        run("git", "fetch", "origin", "main", cwd=repo)
++    else:
++        run("git", "clone", "--branch", "main", UPSTREAM, str(repo))
++    git(repo, "merge-base", "--is-ancestor", source, "origin/main")
++    verify_channel_source(repo, source, current)
++    worktree = prepared_tree(repo, source, patch, builds, checksum)
++    def check_before_promotion():
++        verify_channel_source(repo, source, registry_labels(channel, platform, missing_ok=True))
++
++    build(worktree, repository, platform, push, patch_digest=checksum,
++          verify_channel=check_before_promotion if push else None)
++
++
++def host_update(root, repository):
++    check_repository(repository)
++    keys = ("SN_IMAGE", "SN_IMAGE_REPO", "SN_UPDATE_REGISTRY", "SN_UPDATE_REPOSITORY", "SN_UPDATE_TAG")
++    values = {}
++    for line in (root / "deploy/.env").read_text(encoding="utf-8").splitlines():
++        name, sep, value = line.partition("=")
++        if sep and name.strip() in keys:
++            values[name.strip()] = value.strip().strip("\"'")
++    if (values.get("SN_IMAGE_REPO"), values.get("SN_UPDATE_REGISTRY"),
++            values.get("SN_UPDATE_REPOSITORY"), values.get("SN_UPDATE_TAG")) != (
++            repository, "https://ghcr.io", repository.removeprefix("ghcr.io/"), "main"):
++        raise ValueError("Настройки deploy/.env должны указывать на один канал Rowny.")
++    if (git(root, "status", "--porcelain", "--untracked-files=no")
++            or git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") != "origin/main"):
++        raise ValueError("CLI-обновлению нужен чистый установочный клон, отслеживающий origin/main.")
++    current = values.get("SN_IMAGE") or "stealthnet:local"
++    if run("docker", "image", "inspect", current, check=False, quiet=True).returncode:
++        raise ValueError("Текущий образ панели отсутствует локально. Используйте обновление из админки.")
++    run("git", "fetch", "origin", "main", cwd=root)
++    source = git(root, "rev-parse", "FETCH_HEAD^{commit}")
++    git(root, "merge-base", "--is-ancestor", "HEAD", source)
++    candidate = f"{repository}:sha-{source}"
++    if run("docker", "pull", candidate, check=False).returncode:
++        raise ValueError(f"Готовый образ Rowny отсутствует: {candidate}. Обновление не запущено.")
++    marker = run(
++        "docker", "image", "inspect", "-f", '{{index .Config.Labels "io.rowny.rw.upstream"}}',
++        candidate, read=True,
++    ).stdout.strip()
++    if marker != source:
++        raise ValueError("Образ не имеет метки сборки Rowny для этого коммита. Обновление не запущено.")
++    env = {key: value for key, value in os.environ.items() if key != "SN_BUILD"}
++    env["SN_IMAGE_REPO"] = repository
++    run("sh", str(root / "install.sh"), "update", cwd=root, env=env)
++
++
++def image_arguments(parser):
++    parser.add_argument("--image-repo", required=True)
++    parser.add_argument("--platform", choices=PLATFORMS, required=True)
++    parser.add_argument("--push", action="store_true", help="опубликовать образ после успешной проверки")
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("rowny-update.toml"))
++    commands = parser.add_subparsers(dest="command", required=True)
++    default_patch = Path(__file__).with_name("rowny-core.patch")
++    source = commands.add_parser("prepare", help="применить патч в отдельном worktree")
++    source.add_argument("--repo", type=Path, required=True)
++    source.add_argument("--ref", default="origin/main")
++    source.add_argument("--patch", type=Path, default=default_patch)
++    source.add_argument("--worktree", type=Path, required=True)
++    image = commands.add_parser("build", help="собрать образ и проверить его в тестовом контейнере")
++    image.add_argument("--worktree", type=Path, required=True)
++    image_arguments(image)
++    refresh = commands.add_parser("sync", help="получить свежий upstream, применить патч и собрать образ")
++    refresh.add_argument("--repo", type=Path, required=True)
++    refresh.add_argument("--patch", type=Path, default=default_patch)
++    refresh.add_argument("--builds", type=Path, required=True)
++    image_arguments(refresh)
++    host = commands.add_parser("host-update", help="проверить образ Rowny и вызвать штатный updater")
++    host.add_argument("--install-dir", type=Path)
++    host.add_argument("--image-repo")
++    init = commands.add_parser("init", help="сохранить настройки сборки один раз")
++    init.add_argument("--image-repo", required=True)
++    init.add_argument("--platform", choices=("auto", *PLATFORMS), default="auto")
++    init.add_argument("--publish", action="store_true", help="разрешить публикацию из команды update")
++    init.add_argument("--install-dir", type=Path, help="запомнить путь к панели для host-update")
++    release = commands.add_parser("update", help="подготовить последнюю проверенную версию RW System")
++    release.add_argument("--check", action="store_true", help="проверить канал без сборки и публикации")
++    release.add_argument("--bootstrap", action="store_true", help="первый выпуск в новом репозитории образов")
++    args = parser.parse_args()
++    try:
++        if args.command == "prepare":
++            prepare(args.repo.resolve(), args.ref, args.patch.resolve(), args.worktree.resolve())
++        elif args.command == "build":
++            build(args.worktree.resolve(), args.image_repo, args.platform, args.push)
++        elif args.command == "sync":
++            sync(args.repo.resolve(), args.patch.resolve(), args.builds.resolve(),
++                 args.image_repo, args.platform, args.push)
++        elif args.command == "host-update":
++            if args.install_dir and args.image_repo:
++                root, repo = args.install_dir, args.image_repo
++            else:
++                config = read_config(args.config)
++                root = args.install_dir or config.get("install_dir")
++                repo = args.image_repo or config.get("image_repo")
++            if not root:
++                raise ValueError("Укажите install_dir в конфигурации или передайте --install-dir.")
++            host_update((args.config.resolve().parent / root).resolve(), repo)
++        elif args.command == "init":
++            init_config(args.config.resolve(), args.image_repo, args.platform, args.publish, args.install_dir)
++        else:
++            update(args.config.resolve(), check_only=args.check, bootstrap=args.bootstrap)
++    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
++        if isinstance(error, subprocess.CalledProcessError):
++            # Commands may contain the disposable smoke database's credentials.
++            error = error.stderr if error.stderr and error.cmd[0] == "git" else "Внешняя команда завершилась ошибкой."
++        print(error, file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/contrib/rowny-update/test_rowny_update.py b/contrib/rowny-update/test_rowny_update.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ccf43e6680b4b1a2bcb8e141b35c95055cf4575
+--- /dev/null
++++ b/contrib/rowny-update/test_rowny_update.py
+@@ -0,0 +1,166 @@
++import importlib.util
++import json
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import ANY, patch
++
++
++path = Path(__file__).with_name("rowny-update.py")
++spec = importlib.util.spec_from_file_location("rowny_update", path)
++update = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(update)
++
++
++class PublicationTest(unittest.TestCase):
++    repo = "ghcr.io/example/rowny-rw-system"
++    revision = "a" * 40
++    upstream = "b" * 40
++
++    def test_publishes_main_only_after_smoke_and_cli_tag(self):
++        events = []
++
++        def fake_run(*args, **_):
++            events.append(args)
++            if args[:3] == ("docker", "manifest", "inspect"):
++                return subprocess.CompletedProcess(args, 1, stderr="manifest unknown")
++            return subprocess.CompletedProcess(args, 0)
++
++        with patch.object(update, "image_source", return_value=(self.revision, self.upstream, "0.1.5")), \
++                patch.object(update, "run", side_effect=fake_run), \
++                patch.object(update, "smoke", side_effect=lambda image: events.append(("smoke", image))):
++            update.build(Path("source"), self.repo, "linux/amd64", True)
++
++        candidate = f"{self.repo}:sha-{self.revision}"
++        self.assertEqual(events[1], ("smoke", candidate))
++        self.assertEqual([event[2] for event in events if event[:2] == ("docker", "push")],
++                         [candidate, f"{self.repo}:sha-{self.upstream}", f"{self.repo}:main"])
++
++    def test_existing_cli_tag_is_never_rewritten(self):
++        candidate = f"{self.repo}:sha-{self.revision}"
++        with patch.object(update, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
++            update.publish_image(candidate, self.repo, self.upstream)
++        pushes = [call.args[2] for call in run.call_args_list if call.args[:2] == ("docker", "push")]
++        self.assertEqual(pushes, [candidate, f"{self.repo}:main"])
++
++    def test_candidate_cannot_replace_channel_if_recheck_fails(self):
++        candidate = f"{self.repo}:sha-{self.revision}"
++
++        def verify():
++            raise RuntimeError("registry access")
++
++        with patch.object(update, "run") as run:
++            with self.assertRaises(RuntimeError):
++                update.publish_image(candidate, self.repo, self.upstream, verify_channel=verify)
++        run.assert_called_once_with("docker", "push", candidate)
++
++    def test_failed_migration_prevents_publication(self):
++        with patch.object(update, "image_source", return_value=(self.revision, self.upstream, "0.1.5")), \
++                patch.object(update, "run"), \
++                patch.object(update, "smoke", side_effect=RuntimeError("migration")), \
++                patch.object(update, "publish_image") as publish:
++            with self.assertRaisesRegex(RuntimeError, "migration"):
++                update.build(Path("source"), self.repo, "linux/amd64", True)
++        publish.assert_not_called()
++
++    def test_host_does_not_invoke_installer_without_a_rowny_image(self):
++        events = []
++
++        def fake_run(*args, **_):
++            events.append(args)
++            if args[:2] == ("docker", "pull"):
++                return subprocess.CompletedProcess(args, 1)
++            return subprocess.CompletedProcess(args, 0)
++
++        with tempfile.TemporaryDirectory() as folder:
++            root = Path(folder)
++            (root / "deploy").mkdir()
++            (root / "deploy/.env").write_text(
++                f"SN_IMAGE=old:1\nSN_IMAGE_REPO={self.repo}\n"
++                "SN_UPDATE_REGISTRY=https://ghcr.io\nSN_UPDATE_REPOSITORY=example/rowny-rw-system\n"
++                "SN_UPDATE_TAG=main\n",
++                encoding="utf-8",
++            )
++            with patch.object(update, "git", side_effect=["", "origin/main", self.upstream, ""]), \
++                    patch.object(update, "run", side_effect=fake_run):
++                with self.assertRaisesRegex(ValueError, "Обновление не запущено"):
++                    update.host_update(root, self.repo)
++        self.assertIn(("docker", "pull", f"{self.repo}:sha-{self.upstream}"), events)
++        self.assertFalse(any(args[0] == "sh" for args in events))
++
++
++class AutomaticUpdateTest(unittest.TestCase):
++    repo = "ghcr.io/example/rowny-rw-system"
++    source = "b" * 40
++    checksum = "c" * 64
++
++    def test_existing_release_skips_git_and_build(self):
++        labels = {update.UPSTREAM_LABEL: self.source, update.PATCH_LABEL: self.checksum}
++        with patch.object(update, "patch_checksum", return_value=self.checksum), \
++                patch.object(update, "registry_labels", side_effect=[{update.REVISION_LABEL: self.source}, labels]), \
++                patch.object(update, "run") as run, patch.object(update, "build") as build:
++            update.refresh_release(Path("repo"), Path("patch"), Path("builds"), self.repo, "linux/amd64", True)
++        run.assert_not_called()
++        build.assert_not_called()
++
++    def test_new_release_uses_published_revision_instead_of_git_tip(self):
++        candidate = Path("builds/latest")
++        with patch.object(update, "patch_checksum", return_value=self.checksum), \
++                patch.object(update, "registry_labels", side_effect=[{update.REVISION_LABEL: self.source}, None]), \
++                patch.object(update, "run"), patch.object(update, "git") as git, \
++                patch.object(update, "prepared_tree", return_value=candidate) as prepare, \
++                patch.object(update, "build") as build:
++            update.refresh_release(Path("repo"), Path("patch"), Path("builds"), self.repo, "linux/amd64", True)
++        git.assert_any_call(Path("repo"), "merge-base", "--is-ancestor", self.source, "origin/main")
++        prepare.assert_called_once_with(Path("repo"), self.source, Path("patch"), Path("builds"), self.checksum)
++        build.assert_called_once_with(candidate, self.repo, "linux/amd64", True,
++                                      patch_digest=self.checksum, verify_channel=ANY)
++
++    def test_first_release_checks_channel_after_staging_candidate(self):
++        labels = {update.UPSTREAM_LABEL: "d" * 40}
++        with patch.object(update, "patch_checksum", return_value=self.checksum), \
++                patch.object(update, "registry_labels", side_effect=[{update.REVISION_LABEL: self.source}, labels]) as read, \
++                patch.object(update, "run", return_value=subprocess.CompletedProcess([], 1)), \
++                patch.object(update, "git"), patch.object(update, "prepared_tree"), \
++                patch.object(update, "build") as build:
++            update.refresh_release(Path("repo"), Path("patch"), Path("builds"), self.repo, "linux/amd64",
++                                   True, bootstrap=True)
++            self.assertEqual(read.call_count, 1)
++            with self.assertRaisesRegex(ValueError, "более новые"):
++                build.call_args.kwargs["verify_channel"]()
++        self.assertEqual(read.call_count, 2)
++
++    def test_newer_channel_is_not_replaced(self):
++        labels = {update.UPSTREAM_LABEL: "d" * 40}
++        failed = subprocess.CompletedProcess([], 1)
++        with patch.object(update, "patch_checksum", return_value=self.checksum), \
++                patch.object(update, "registry_labels", side_effect=[{update.REVISION_LABEL: self.source}, labels]), \
++                patch.object(update, "run", return_value=failed), patch.object(update, "git"), \
++                patch.object(update, "build") as build:
++            with self.assertRaisesRegex(ValueError, "более новые"):
++                update.refresh_release(Path("repo"), Path("patch"), Path("builds"), self.repo, "linux/amd64", True)
++        build.assert_not_called()
++
++    def test_reads_platform_metadata_and_fails_closed_on_access_error(self):
++        metadata = {"linux/arm64/v8": {
++            "os": "linux", "architecture": "arm64", "config": {"Labels": {update.REVISION_LABEL: self.source}},
++        }}
++        with patch.object(update, "run", return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(metadata))):
++            self.assertEqual(update.registry_labels(self.repo, "linux/arm64"), {update.REVISION_LABEL: self.source})
++        with patch.object(update, "run", return_value=subprocess.CompletedProcess([], 1, stderr="denied: not found")):
++            with self.assertRaises(RuntimeError):
++                update.registry_labels(self.repo, "linux/arm64", missing_ok=True)
++
++    def test_initialization_keeps_existing_configuration(self):
++        with tempfile.TemporaryDirectory() as folder:
++            config = Path(folder) / "rowny-update.toml"
++            update.init_config(config, self.repo, "linux/arm64", True)
++            with self.assertRaises(FileExistsError):
++                update.init_config(config, self.repo, "auto", False)
++            self.assertEqual(update.read_config(config)["platform"], "linux/arm64")
++            self.assertTrue(update.read_config(config)["publish"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/contrib/rowny-update/web/.github/workflows/rowny-release.yml b/contrib/rowny-update/web/.github/workflows/rowny-release.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..da184d96fe74be33165707e4f116de76ea008025
+--- /dev/null
++++ b/contrib/rowny-update/web/.github/workflows/rowny-release.yml
+@@ -0,0 +1,61 @@
++name: Сборки RW System для Rowny VPN
++
++on:
++  workflow_dispatch:
++    inputs:
++      bootstrap:
++        description: Первый выпуск в новом пакете GHCR
++        type: boolean
++        default: false
++  schedule:
++    - cron: '17 */6 * * *'
++
++permissions:
++  contents: read
++  packages: write
++
++concurrency:
++  group: rowny-rw-release
++  cancel-in-progress: false
++
++defaults:
++  run:
++    shell: bash
++
++jobs:
++  release:
++    if: github.ref_name == github.event.repository.default_branch
++    runs-on: ${{ vars.ROWNY_PLATFORM == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
++    timeout-minutes: 90
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
++        with:
++          persist-credentials: false
++      - name: Вход в GHCR
++        env:
++          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
++      - name: Проверка и выпуск сборки
++        env:
++          PLATFORM: ${{ vars.ROWNY_PLATFORM || 'linux/amd64' }}
++          BOOTSTRAP: ${{ inputs.bootstrap }}
++        run: |
++          namespace="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
++          repo="ghcr.io/$namespace"
++          dir="$(mktemp -d "$RUNNER_TEMP/rowny-release.XXXXXX")"
++          config="$dir/rowny-update.toml"
++          cp rowny-core.patch "$dir/"
++          python3 rowny-update.py --config "$config" init --image-repo "$repo" --platform "$PLATFORM" --publish
++          args=(update)
++          if [[ "$BOOTSTRAP" == true ]]; then
++            args+=(--bootstrap)
++          fi
++          python3 rowny-update.py --config "$config" "${args[@]}"
++          {
++            printf '### Канал RW System для Rowny VPN\n\n'
++            printf 'Панель проверяет готовые образы в %s:main.\n\n' "$repo"
++            printf '~~~dotenv\n'
++            printf 'SN_IMAGE_REPO=%s\nSN_UPDATE_REGISTRY=https://ghcr.io\n' "$repo"
++            printf 'SN_UPDATE_REPOSITORY=%s\nSN_UPDATE_TAG=main\n' "$namespace"
++            printf '~~~\n'
++          } >> "$GITHUB_STEP_SUMMARY"
+diff --git a/contrib/rowny-update/web/README.md b/contrib/rowny-update/web/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..f53f9fee9a6078a799574f66fbdecae025be05c6
+--- /dev/null
++++ b/contrib/rowny-update/web/README.md
+@@ -0,0 +1,20 @@
++# Обновление RW System через веб
++
++GitHub Actions автоматически проверяет официальные выпуски RW System, накладывает патч Rowny VPN и публикует образ после проверки. Готовая версия появляется в админке RW System в разделе «Настройки → Обновления».
++
++## Разовая настройка
++
++1. Создайте на GitHub отдельный репозиторий, например rowny-rw-system. Распакуйте этот комплект и добавьте содержимое в основную ветку репозитория, включая файл .github/workflows/rowny-release.yml. Если интерфейс загрузки пропустил скрытую папку, создайте файл workflow через **Add file → Create new file** по этому пути и вставьте его содержимое.
++2. Откройте **Actions → Сборки RW System для Rowny VPN → Run workflow** и отметьте **Первый выпуск в новом пакете GHCR**. Для сервера ARM64 перед первым запуском добавьте в **Settings → Secrets and variables → Actions → Variables** переменную ROWNY_PLATFORM со значением linux/arm64. По умолчанию собирается linux/amd64.
++3. После успешного запуска откройте **Packages → ваш пакет → Package settings** и сделайте пакет публичным. Это позволяет штатной проверке RW System читать метаданные образа. Workflow использует встроенный токен GitHub. Ключи панели, пароли и адрес сервера ему не нужны.
++4. Скопируйте четыре строки из **Actions → последний успешный запуск → Summary** в deploy/.env на сервере, заменив прежние значения этих ключей. Сохраните текущий SN_IMAGE. Один раз выполните sudo stealthnet restart, чтобы панель загрузила настройки канала. Затем в админке откройте «Настройки → Обновления» и установите готовую сборку.
++
++Если пакет с таким названием уже опубликован и принадлежит другому репозиторию, предоставьте новому репозиторию доступ в **Package settings → Manage Actions access** или используйте другое имя репозитория.
++
++## Дальнейшие обновления
++
++Проверка запускается раз в шесть часов. Уже опубликованная сборка с тем же патчем пропускается. Для внеплановой проверки нажмите **Run workflow**. Оставляйте первый выпуск выключенным после создания пакета.
++
++Готовый образ устанавливается кнопкой в RW System. Если версия ещё не появилась, запустите в разделе «Обновления» проверку вручную. Помощник панели сохраняет резервную копию и проверяет миграции на копии базы. Если патч конфликтует с новой версией или сборка не проходит тест, рабочий канал остаётся на предыдущем образе. Причина видна в GitHub Actions.
++
++В этом комплекте находятся патч и автоматизация сборок. При публикации образа они вместе с официальным коммитом из метки io.rowny.rw.upstream позволяют воспроизвести его исходники. Лицензия RW System приложена в файле LICENSE.
+diff --git a/crates/sn-domain/src/module.rs b/crates/sn-domain/src/module.rs
+index d105107b6cec0fdf9cce6cd1d5f7597c4cc3750b..f1cabd814f2643e0cbb94b70491fecd3b69f42fb 100644
+--- a/crates/sn-domain/src/module.rs
++++ b/crates/sn-domain/src/module.rs
+@@ -24,6 +24,8 @@ pub enum ModuleId {
+     Landing,
+     Oauth,
+     TicketFiles,
++    OauthNative,
++    AppNotifications,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+@@ -117,7 +119,7 @@ const fn with_menu(
+     module
+ }
+ 
+-pub static CATALOG: [ModuleInfo; 17] = [
++pub static CATALOG: [ModuleInfo; 19] = [
+     with_menu(
+         info(
+             ModuleId::Promo,
+@@ -299,10 +301,26 @@ pub static CATALOG: [ModuleInfo; 17] = [
+         "Поддержка · бот · кабинет · мини-приложение",
+         true,
+     ),
++    info(
++        ModuleId::OauthNative,
++        ModuleGroup::Site,
++        "Вход в приложение через Google и Яндекс",
++        "Завершает вход из браузера в Rowny VPN. Использует настройки действующего модуля входа.",
++        "Приложение Rowny VPN",
++        false,
++    ),
++    info(
++        ModuleId::AppNotifications,
++        ModuleGroup::Marketing,
++        "Уведомления Rowny VPN",
++        "Публикует объявления для пользователей приложения Rowny VPN.",
++        "Админка · приложение Rowny VPN",
++        false,
++    ),
+ ];
+ 
+ impl ModuleId {
+-    pub const ALL: [ModuleId; 17] = [
++    pub const ALL: [ModuleId; 19] = [
+         ModuleId::Promo,
+         ModuleId::Gifts,
+         ModuleId::Options,
+@@ -320,6 +338,8 @@ impl ModuleId {
+         ModuleId::Landing,
+         ModuleId::Oauth,
+         ModuleId::TicketFiles,
++        ModuleId::OauthNative,
++        ModuleId::AppNotifications,
+     ];
+ 
+     pub const fn as_str(self) -> &'static str {
+@@ -341,6 +361,8 @@ impl ModuleId {
+             ModuleId::Landing => "landing",
+             ModuleId::Oauth => "oauth",
+             ModuleId::TicketFiles => "ticket_files",
++            ModuleId::OauthNative => "oauth_native",
++            ModuleId::AppNotifications => "app_notifications",
+         }
+     }
+ 
+diff --git a/crates/sn-modules/src/catalog/app_notifications.rs b/crates/sn-modules/src/catalog/app_notifications.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5071eb8526c5e46bfe505384c11c86827c16be6
+--- /dev/null
++++ b/crates/sn-modules/src/catalog/app_notifications.rs
+@@ -0,0 +1,137 @@
++use crate::catalog::web::{Admin, Customer, WebError};
++use crate::context::ModuleContext;
++use crate::module::Module;
++use async_trait::async_trait;
++use axum::extract::State;
++use axum::http::{StatusCode, header};
++use axum::routing::get;
++use axum::{Json, Router};
++use chrono::{DateTime, Utc};
++use serde::{Deserialize, Serialize};
++use sn_domain::access::Permission;
++use sn_domain::module::ModuleId;
++use sn_store::{Db, StoreError};
++use uuid::Uuid;
++
++pub struct AppNotificationsModule;
++
++#[async_trait]
++impl Module for AppNotificationsModule {
++    fn id(&self) -> ModuleId {
++        ModuleId::AppNotifications
++    }
++
++    fn admin_routes(&self, ctx: ModuleContext) -> Option<Router> {
++        Some(
++            Router::new()
++                .route("/messages", get(history).post(publish))
++                .with_state(ctx),
++        )
++    }
++
++    fn client_routes(&self, ctx: ModuleContext) -> Option<Router> {
++        Some(Router::new().route("/messages", get(inbox)).with_state(ctx))
++    }
++}
++
++#[derive(sqlx::FromRow, Serialize)]
++struct Message {
++    id: i64,
++    title: String,
++    body: String,
++    published_at: DateTime<Utc>,
++}
++
++#[derive(Serialize)]
++struct Messages {
++    items: Vec<Message>,
++}
++
++async fn recent(ctx: &ModuleContext) -> Result<Json<Messages>, WebError> {
++    let mut conn = ctx.store.conn().await?;
++    let items = sqlx::query_as::<_, Message>(
++        "SELECT id, title, body, published_at FROM app_notifications ORDER BY id DESC LIMIT 40",
++    )
++    .fetch_all(conn.conn())
++    .await
++    .map_err(StoreError::from)?;
++    Ok(Json(Messages { items }))
++}
++
++async fn history(
++    State(ctx): State<ModuleContext>,
++    admin: Admin,
++) -> Result<Json<Messages>, WebError> {
++    admin.require(Permission::Marketing)?;
++    recent(&ctx).await
++}
++
++async fn inbox(
++    State(ctx): State<ModuleContext>,
++    customer: Customer,
++) -> Result<([(header::HeaderName, &'static str); 1], Json<Messages>), WebError> {
++    customer.require_full()?;
++    Ok((
++        [(header::CACHE_CONTROL, "private, no-store")],
++        recent(&ctx).await?,
++    ))
++}
++
++#[derive(Deserialize)]
++struct Publish {
++    request_id: Uuid,
++    title: String,
++    body: String,
++}
++
++async fn publish(
++    State(ctx): State<ModuleContext>,
++    admin: Admin,
++    Json(payload): Json<Publish>,
++) -> Result<Json<Message>, WebError> {
++    admin.require(Permission::Marketing)?;
++    let title = payload.title.trim();
++    let body = payload.body.trim();
++    if !(1..=80).contains(&title.chars().count()) || title.contains(['\n', '\r', '\0']) {
++        return Err(WebError::rejected(
++            "app_notifications.title",
++            "Укажите заголовок от 1 до 80 символов в одну строку.",
++        ));
++    }
++    if !(1..=600).contains(&body.chars().count()) || body.contains('\0') {
++        return Err(WebError::rejected(
++            "app_notifications.body",
++            "Укажите текст от 1 до 600 символов.",
++        ));
++    }
++    let mut conn = ctx.store.conn().await?;
++    let message = sqlx::query_as::<_, Message>(
++        "INSERT INTO app_notifications (request_id, title, body) VALUES ($1, $2, $3)
++         ON CONFLICT (request_id) DO NOTHING RETURNING id, title, body, published_at",
++    )
++    .bind(payload.request_id)
++    .bind(title)
++    .bind(body)
++    .fetch_optional(conn.conn())
++    .await
++    .map_err(StoreError::from)?;
++    if let Some(message) = message {
++        return Ok(Json(message));
++    }
++    let existing = sqlx::query_as::<_, Message>(
++        "SELECT id, title, body, published_at FROM app_notifications WHERE request_id = $1 AND title = $2 AND body = $3",
++    )
++    .bind(payload.request_id)
++    .bind(title)
++    .bind(body)
++    .fetch_optional(conn.conn())
++    .await
++    .map_err(StoreError::from)?;
++    existing.map(Json).ok_or_else(|| {
++        WebError::new(
++            StatusCode::CONFLICT,
++            "app_notifications.already_published",
++            "Этот запрос уже опубликовал другое объявление.",
++        )
++    })
++}
+diff --git a/crates/sn-modules/src/catalog/mod.rs b/crates/sn-modules/src/catalog/mod.rs
+index 5b6f69a3f265d532a2d54b0c0155910ae7f99fdf..ab77a55a6421573aec6bc5f0bb0fa5c54fc1aca6 100644
+--- a/crates/sn-modules/src/catalog/mod.rs
++++ b/crates/sn-modules/src/catalog/mod.rs
+@@ -1,6 +1,7 @@
+ pub mod ai;
+ pub mod analytics;
+ pub mod antibot;
++pub mod app_notifications;
+ pub mod broadcast;
+ pub mod contests;
+ pub mod gifts;
+@@ -45,6 +46,8 @@ pub fn all() -> Vec<Arc<dyn Module>> {
+         Arc::new(roulette::RouletteModule),
+         Arc::new(analytics::AnalyticsModule),
+         Arc::new(oauth::OauthModule),
++        Arc::new(oauth::NativeOauthModule),
++        Arc::new(app_notifications::AppNotificationsModule),
+         Arc::new(ai::AiModule),
+         Arc::new(ticket_files::TicketFilesModule),
+     ]
+@@ -122,6 +125,8 @@ mod tests {
+                 ModuleId::Roulette,
+                 ModuleId::Analytics,
+                 ModuleId::Oauth,
++                ModuleId::OauthNative,
++                ModuleId::AppNotifications,
+                 ModuleId::Ai,
+                 ModuleId::TicketFiles
+             ]
+diff --git a/crates/sn-modules/src/catalog/oauth/mod.rs b/crates/sn-modules/src/catalog/oauth/mod.rs
+index 6c0da9bee2c62722fc97f40d230f2d84efbaf3eb..c107b5da6fc72767e7bc8023ea3cbdeef6d662c8 100644
+--- a/crates/sn-modules/src/catalog/oauth/mod.rs
++++ b/crates/sn-modules/src/catalog/oauth/mod.rs
+@@ -252,6 +252,15 @@ impl OauthSettings {
+     }
+ }
+ 
++pub struct NativeOauthModule;
++
++#[async_trait::async_trait]
++impl crate::module::Module for NativeOauthModule {
++    fn id(&self) -> ModuleId {
++        ModuleId::OauthNative
++    }
++}
++
+ pub struct OauthModule;
+ 
+ #[async_trait]
+diff --git a/crates/sn-server/src/routes/client_oauth.rs b/crates/sn-server/src/routes/client_oauth.rs
+index 27160735e813390d162d9aeda50c476994ada4c0..27725f0d7524e848b0be50cb51276a844e5cc948 100644
+--- a/crates/sn-server/src/routes/client_oauth.rs
++++ b/crates/sn-server/src/routes/client_oauth.rs
+@@ -7,9 +7,11 @@ use crate::extract::{
+ use crate::state::AppState;
+ use axum::extract::rejection::FormRejection;
+ use axum::extract::{Form, Path, Query, State};
+-use axum::http::header::{LOCATION, SET_COOKIE};
++use axum::http::header::{
++    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, REFERRER_POLICY, SET_COOKIE,
++};
+ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+-use axum::response::{IntoResponse, Response};
++use axum::response::{Html, IntoResponse, Response};
+ use axum::routing::{delete, get, post};
+ use axum::{Json, Router};
+ use serde::Deserialize;
+@@ -18,8 +20,8 @@ use sn_modules::catalog::antibot;
+ use sn_modules::catalog::oauth::Provider;
+ use sn_services::limits::RATE_LIMITED;
+ use sn_services::oauth::{
+-    COOKIE, COOKIE_PATH, CallbackParams, LoginMethods, OauthFinish, OauthStart, Purpose,
+-    REQUEST_TTL_SECONDS, UNFINISHED,
++    COOKIE, COOKIE_PATH, CallbackParams, LoginMethods, NATIVE_COOKIE, OauthFinish, OauthStart,
++    Purpose, REQUEST_TTL_SECONDS, UNFINISHED,
+ };
+ use sn_services::telegram_link::{TelegramLinkStart, TelegramLinkStatus};
+ use sn_services::utm_tracking::site_utm;
+@@ -29,6 +31,14 @@ const FIELD_MAX: usize = 4096;
+ pub fn routes() -> Router<AppState> {
+     Router::new()
+         .route("/auth/oauth/finish", post(finish))
++        .route("/auth/oauth/native/start/{provider}", post(native_start))
++        .route(
++            "/auth/oauth/native/launch",
++            get(native_page).post(native_launch),
++        )
++        .route("/auth/oauth/native/launch.js", get(native_script))
++        .route("/auth/oauth/native/status", post(native_status))
++        .route("/auth/oauth/native/done", get(native_done))
+         .route("/auth/oauth/{provider}", post(start))
+         .route(
+             "/auth/oauth/{provider}/callback",
+@@ -111,6 +121,128 @@ async fn start(
+     Ok(started(&state, provider, &start))
+ }
+ 
++fn native_response(body: impl IntoResponse) -> Response {
++    let mut response = body.into_response();
++    let headers = response.headers_mut();
++    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
++    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
++    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(
++        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
++    ));
++    response
++}
++
++async fn native_start(
++    State(state): State<AppState>,
++    Meta(meta): Meta,
++    method: Method,
++    headers: HeaderMap,
++    Path(raw): Path<String>,
++) -> ApiResult<Response> {
++    same_origin(&state, &method, &headers)?;
++    let start = state
++        .services
++        .oauth()
++        .start_native_login(provider(&raw)?, &meta)
++        .await?;
++    Ok(native_response(Json(start)))
++}
++
++async fn native_page() -> Response {
++    native_response(Html(
++        r#"<!doctype html><html lang="ru"><meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1"><title>Вход в приложение</title>
++<h1>Вход в приложение</h1><p id="status">Открываем подтверждение входа…</p>
++<noscript>Для входа нужен JavaScript. Включите его и начните вход в приложении заново.</noscript>
++<script src="/api/client/auth/oauth/native/launch.js" defer></script></html>"#,
++    ))
++}
++
++async fn native_script() -> Response {
++    native_response((
++        [(CONTENT_TYPE, "text/javascript; charset=utf-8")],
++        r#"
++const ticket = location.hash.slice(1);
++history.replaceState(null, '', location.pathname);
++async function launch() {
++    if (!/^[0-9a-f]{64}$/.test(ticket)) throw new Error('invalid ticket');
++    const response = await fetch(location.pathname, {
++        method: 'POST', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'same-origin',
++        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ticket}),
++    });
++    if (!response.ok) throw new Error('launch failed');
++    const url = new URL((await response.json()).url);
++    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid URL');
++    location.replace(url.href);
++}
++launch().catch(() => {
++    document.getElementById('status').textContent = 'Не удалось открыть вход. Вернитесь в приложение и начните вход заново.';
++});
++"#,
++    ))
++}
++
++#[derive(Deserialize)]
++struct NativeLaunchBody {
++    ticket: String,
++}
++
++async fn native_launch(
++    State(state): State<AppState>,
++    method: Method,
++    headers: HeaderMap,
++    ApiJson(body): ApiJson<NativeLaunchBody>,
++) -> ApiResult<Response> {
++    same_origin(&state, &method, &headers)?;
++    let start = state.services.oauth().launch_native(&body.ticket).await?;
++    let cookie = cookies::scoped(
++        &state,
++        NATIVE_COOKIE,
++        &start.browser,
++        COOKIE_PATH,
++        (start.expires_at - state.services.now()).num_seconds(),
++        SameSite::Lax,
++    );
++    Ok(native_response(cookies::with_cookie(
++        cookie,
++        Json(serde_json::json!({"url": start.url})),
++    )))
++}
++
++async fn native_done() -> Response {
++    native_response(Html(
++        r#"<!doctype html><html lang="ru"><meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1"><title>Вернитесь в приложение</title>
++<h1>Вернитесь в приложение</h1><p><a href="rownyvpn://oauth/return">Вернуться в Rowny VPN</a></p>
++<p>Если кнопка не сработала, откройте приложение вручную.</p></html>"#,
++    ))
++}
++
++#[derive(Deserialize)]
++struct NativeStatusBody {
++    poll_token: String,
++}
++
++async fn native_status(
++    State(state): State<AppState>,
++    Meta(meta): Meta,
++    method: Method,
++    headers: HeaderMap,
++    ApiJson(body): ApiJson<NativeStatusBody>,
++) -> ApiResult<Response> {
++    same_origin(&state, &method, &headers)?;
++    let result = state
++        .services
++        .oauth()
++        .poll_native(&body.poll_token, &meta)
++        .await?;
++    let response = match result {
++        Some(finished) => native_response(Json(finished)),
++        None => native_response(Json(serde_json::json!({"status": "pending"}))),
++    };
++    Ok(response)
++}
++
+ #[derive(Debug, Default, Deserialize)]
+ struct Reply {
+     #[serde(default)]
+@@ -146,12 +278,25 @@ async fn returned(state: &AppState, headers: &HeaderMap, raw: &str, reply: Reply
+         user: bounded(reply.user),
+     };
+     let browser = cookie(headers, COOKIE);
++    let native_browser = cookie(headers, NATIVE_COOKIE);
+     let purpose = match state
+         .services
+         .oauth()
+-        .callback(provider, &params, browser.as_deref())
++        .callback_with_native(
++            provider,
++            &params,
++            browser.as_deref(),
++            native_browser.as_deref(),
++        )
+         .await
+     {
++        Ok(outcome) if outcome.native => {
++            let clear = cookies::scoped(&state, NATIVE_COOKIE, "", COOKIE_PATH, 0, SameSite::Lax);
++            return native_response(cookies::with_cookie(
++                clear,
++                see_other("/api/client/auth/oauth/native/done"),
++            ));
++        }
+         Ok(outcome) => outcome.purpose,
+         Err(err) => {
+             tracing::error!(error = %err, provider = provider.as_str(), "ответ провайдера входа не обработан");
+diff --git a/crates/sn-server/src/routes/system.rs b/crates/sn-server/src/routes/system.rs
+index 208e9d1dd3353d3d815d5416a4182480699160e3..67a573adaa40a6a8359ef4f13e6416644eb7f954 100644
+--- a/crates/sn-server/src/routes/system.rs
++++ b/crates/sn-server/src/routes/system.rs
+@@ -199,6 +199,7 @@ async fn site(State(state): State<AppState>, headers: HeaderMap) -> Response {
+             "captcha": captcha,
+             "captcha_spare": captcha_spare,
+             "oauth": state.services.oauth().availability(),
++            "oauth_native": state.services.oauth().native_available(),
+             "access_codes": state.services.auth().access_codes_offered().await.unwrap_or(false),
+             "client_access": {
+                 "miniapp": access.miniapp,
+diff --git a/crates/sn-server/src/tests.rs b/crates/sn-server/src/tests.rs
+index ad2aa4a3db57185176c8bc236ac0636f92146fc5..ac1c0fd050f0dacba00570e67d52d19c648b30b2 100644
+--- a/crates/sn-server/src/tests.rs
++++ b/crates/sn-server/src/tests.rs
+@@ -33,6 +33,7 @@ mod analytics;
+ mod antilopay;
+ mod api_keys;
+ mod app_links;
++mod app_notifications;
+ mod audit_clearing;
+ mod audit_journal;
+ mod backups;
+diff --git a/crates/sn-server/src/tests/app_notifications.rs b/crates/sn-server/src/tests/app_notifications.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..de6eaa06fe1df4517839a9add51dacc06148b124
+--- /dev/null
++++ b/crates/sn-server/src/tests/app_notifications.rs
+@@ -0,0 +1,67 @@
++use super::*;
++
++const ADMIN: &str = "/api/admin/m/app_notifications/messages";
++const CLIENT: &str = "/api/client/m/app_notifications/messages";
++const SWITCH: &str = "/api/admin/modules/app_notifications";
++
++#[tokio::test]
++async fn app_notifications_requires_access_and_publishes_once() {
++    let Some(base) = http().await else { return };
++    let services = Services::new(ServiceDeps {
++        store: base.db.store.clone(),
++        payments: Arc::new(ProviderRegistry::builtin()),
++        modules: Arc::new(ModuleRegistry::new(sn_modules::catalog::all()).unwrap()),
++        secrets: Some(SecretBox::from_base64(&SecretBox::generate_key_base64()).unwrap()),
++        clock: base.clock.clone(),
++        env: EnvFallbacks::default(),
++    });
++    services.reload().await.unwrap();
++    let h = Http {
++        state: AppState::new(ServerConfig::default(), services),
++        ..base
++    };
++    let owner = h.owner().await;
++    let client = h.client(8690991).await;
++    let token = h.client_token(client).await;
++    let (status, error) = h.get(CLIENT, &token).await;
++    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
++    let (status, body) = h
++        .write(Method::PATCH, SWITCH, &owner, json!({"enabled": true}))
++        .await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let (status, _, _) = h.send(Method::GET, CLIENT, None, None).await;
++    assert_eq!(status, StatusCode::UNAUTHORIZED);
++    let request_id = Uuid::new_v4();
++    let draft = |title: &str| json!({"request_id": request_id, "title": title, "body": "  Всё работает.  "});
++    let (status, body) = h.write(Method::POST, ADMIN, &token, draft("Статус")).await;
++    assert!(
++        matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
++        "{body}"
++    );
++    let (status, body) = h.write(Method::POST, ADMIN, &owner, draft(" ")).await;
++    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
++    let (status, first) = h
++        .write(Method::POST, ADMIN, &owner, draft(" Статус "))
++        .await;
++    assert_eq!(status, StatusCode::OK, "{first}");
++    let (status, second) = h.write(Method::POST, ADMIN, &owner, draft("Статус")).await;
++    assert_eq!(status, StatusCode::OK, "{second}");
++    assert_eq!(first, second);
++    let (status, body) = h
++        .write(Method::POST, ADMIN, &owner, draft("Другой текст"))
++        .await;
++    assert_eq!(status, StatusCode::CONFLICT, "{body}");
++    let (status, headers, feed) = h.send(Method::GET, CLIENT, Some(&token), None).await;
++    assert_eq!(status, StatusCode::OK, "{feed}");
++    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
++    assert_eq!(feed["items"], json!([first]));
++    let (_, history) = h.get(ADMIN, &owner).await;
++    assert_eq!(history, feed);
++    let (status, _) = h
++        .write(Method::PATCH, SWITCH, &owner, json!({"enabled": false}))
++        .await;
++    assert_eq!(status, StatusCode::OK);
++    let (status, body) = h.get(CLIENT, &token).await;
++    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
++    h.db.cleanup().await;
++}
+diff --git a/crates/sn-server/src/tests/oauth.rs b/crates/sn-server/src/tests/oauth.rs
+index 1c1cad18b9abadee2f6c3d15a410146c127be598..97f46aba07ba05ca3b7064f1674799549badcba2 100644
+--- a/crates/sn-server/src/tests/oauth.rs
++++ b/crates/sn-server/src/tests/oauth.rs
+@@ -986,3 +986,224 @@ async fn отказ_с_капчей_не_снимает_куку_входа_а_
+     assert!(done.cookie("sn_client").is_some());
+     assert!(done.cookie("sn_oauth").unwrap().contains("Max-Age=0"));
+ }
++
++#[tokio::test]
++async fn native_oauth_module_keeps_browser_and_app_credentials_separate() {
++    let Some(h) = oauth_http().await else { return };
++    let owner = h.http.owner().await;
++    let origin = [("origin", PANEL.into())];
++    let start_path = "/api/client/auth/oauth/native/start/google";
++    let launch_path = "/api/client/auth/oauth/native/launch";
++    let status_path = "/api/client/auth/oauth/native/status";
++    fn json_body(value: Value) -> Option<(&'static str, String)> {
++        Some(("application/json", value.to_string()))
++    }
++    let off = h.raw(Method::POST, start_path, &origin, None).await;
++    assert!(off.status.is_client_error());
++    let (status, body) = h
++        .http
++        .write(
++            Method::PATCH,
++            "/api/admin/modules/oauth_native",
++            &owner,
++            json!({"enabled": true}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let (_, _, site) = h
++        .http
++        .send(Method::GET, "/api/public/site", None, None)
++        .await;
++    assert_eq!(site["oauth_native"], true);
++
++    let (status, body) = h.http.write(Method::PUT, "/api/admin/modules/oauth/config", &owner,
++        json!({"config": {"yandex_client_id": YANDEX_ID, "yandex_client_secret": YANDEX_SECRET}, "clear": []})).await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++    let yandex_client = h.http.client(790111).await;
++    let mut tx = h.http.services().store().begin().await.unwrap();
++    tx.clients()
++        .add_identity(
++            yandex_client,
++            &NewIdentity::new(IdentityKind::Yandex, "id:12345", true).unwrap(),
++        )
++        .await
++        .unwrap();
++    tx.commit().await.unwrap();
++
++    for provider in ["google", "yandex"] {
++        let start = h
++            .raw(
++                Method::POST,
++                &format!("/api/client/auth/oauth/native/start/{provider}"),
++                &origin,
++                None,
++            )
++            .await;
++        assert_eq!(start.status, StatusCode::OK, "{}", start.body);
++        assert!(start.cookies().is_empty());
++        let poll = start.body["poll_token"].as_str().unwrap();
++        let (page, launch) = start.body["launch_url"]
++            .as_str()
++            .unwrap()
++            .split_once('#')
++            .unwrap();
++        assert_eq!(page, launch_path);
++        assert_ne!(launch, poll);
++        let pending = h
++            .raw(
++                Method::POST,
++                status_path,
++                &origin,
++                json_body(json!({"poll_token": poll})),
++            )
++            .await;
++        assert_eq!(pending.body["status"], "pending");
++        let wrong_launch = h
++            .raw(
++                Method::POST,
++                launch_path,
++                &origin,
++                json_body(json!({"ticket":poll})),
++            )
++            .await;
++        assert!(wrong_launch.status.is_client_error());
++
++        let opened = h
++            .raw(
++                Method::POST,
++                launch_path,
++                &origin,
++                json_body(json!({"ticket":launch})),
++            )
++            .await;
++        assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
++        assert_eq!(opened.headers[header::CACHE_CONTROL], "no-store");
++        let cookie = opened.cookie("sn_oauth_native").unwrap();
++        assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
++        let browser = value_of(&cookie);
++        assert_ne!(browser, poll);
++        let replay_launch = h
++            .raw(
++                Method::POST,
++                launch_path,
++                &origin,
++                json_body(json!({"ticket":launch})),
++            )
++            .await;
++        assert!(replay_launch.status.is_client_error());
++        let url = opened.body["url"].as_str().unwrap();
++        let state = query(url, "state").unwrap();
++        assert_eq!(query(url, "code_challenge_method").as_deref(), Some("S256"));
++        let code = code();
++        if provider == "google" {
++            h.reply(
++                &h.google,
++                GOOGLE_ID,
++                &browser,
++                &code,
++                "google-native-client",
++                json!({"email": "native-google@example.com", "email_verified": true}),
++            )
++            .await;
++        } else {
++            Mock::given(method("POST"))
++                .and(path("/token"))
++                .and(body_string_contains(format!(
++                    "code_verifier={}",
++                    protocol::code_verifier(&browser)
++                )))
++                .respond_with(
++                    wiremock::ResponseTemplate::new(200)
++                        .set_body_json(json!({"access_token":"native-test"})),
++                )
++                .expect(1)
++                .mount(&h.yandex)
++                .await;
++            Mock::given(method("GET"))
++                .and(path("/info"))
++                .and(wiremock::matchers::header(
++                    "Authorization",
++                    "OAuth native-test",
++                ))
++                .respond_with(
++                    wiremock::ResponseTemplate::new(200)
++                        .set_body_json(json!({"id":"12345", "client_id":YANDEX_ID})),
++                )
++                .expect(1)
++                .mount(&h.yandex)
++                .await;
++        }
++        let callback =
++            format!("/api/client/auth/oauth/{provider}/callback?state={state}&code={code}");
++        h.raw(
++            Method::GET,
++            &callback,
++            &[("cookie", format!("sn_oauth={browser}"))],
++            None,
++        )
++        .await;
++        let still_pending = h
++            .raw(
++                Method::POST,
++                status_path,
++                &origin,
++                json_body(json!({"poll_token":poll})),
++            )
++            .await;
++        assert_eq!(still_pending.body["status"], "pending");
++        let back = h
++            .raw(
++                Method::GET,
++                &callback,
++                &[("cookie", format!("sn_oauth_native={browser}"))],
++                None,
++            )
++            .await;
++        assert_eq!(back.location(), Some("/api/client/auth/oauth/native/done"));
++        assert!(back.cookie("sn_client").is_none());
++        let wrong = h
++            .raw(
++                Method::POST,
++                "/api/client/auth/oauth/finish",
++                &[("cookie", format!("sn_oauth={browser}"))],
++                None,
++            )
++            .await;
++        assert!(wrong.status.is_client_error());
++        let wrong_poll = h
++            .raw(
++                Method::POST,
++                status_path,
++                &origin,
++                json_body(json!({"poll_token":browser})),
++            )
++            .await;
++        assert!(wrong_poll.status.is_client_error());
++        let done = h
++            .raw(
++                Method::POST,
++                status_path,
++                &origin,
++                json_body(json!({"poll_token":poll})),
++            )
++            .await;
++        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
++        assert_eq!(done.body["status"], "confirmed");
++        assert!(done.cookie("sn_client").is_none());
++        let token = done.body["login"]["token"].as_str().unwrap();
++        let (status, me) = h.http.get("/api/client/me", token).await;
++        assert_eq!(status, StatusCode::OK, "{me}");
++        if provider == "yandex" {
++            assert_eq!(me["client"]["id"], yandex_client.0);
++        }
++        let replay = h
++            .raw(
++                Method::POST,
++                status_path,
++                &origin,
++                json_body(json!({"poll_token":poll})),
++            )
++            .await;
++        assert!(replay.status.is_client_error());
++    }
++}
+diff --git a/crates/sn-services/src/limits.rs b/crates/sn-services/src/limits.rs
+index 19f98ca4e52ecfb8ff5ad80da749651c206937ca..278792f093cf21bef7e7621658bbf23349400c7f 100644
+--- a/crates/sn-services/src/limits.rs
++++ b/crates/sn-services/src/limits.rs
+@@ -134,6 +134,11 @@ pub mod rules {
+         limit: 20,
+         window_seconds: 600,
+     };
++    pub const OAUTH_NATIVE_POLL_IP: RateRule = RateRule {
++        scope: "oauth_native_poll_ip",
++        limit: 180,
++        window_seconds: 600,
++    };
+     pub const OAUTH_FINISH_IP: RateRule = RateRule {
+         scope: "oauth_finish_ip",
+         limit: 60,
+diff --git a/crates/sn-services/src/oauth.rs b/crates/sn-services/src/oauth.rs
+index fdc3954f2e9ccdeeb14103c24b32ea1d3f3a4cf1..6b3103a78360b57104582dfcd4f45fa36750d5f2 100644
+--- a/crates/sn-services/src/oauth.rs
++++ b/crates/sn-services/src/oauth.rs
+@@ -39,6 +39,7 @@ use std::time::{Duration as Pause, Instant};
+ use tracing::Instrument;
+ 
+ pub const COOKIE: &str = "sn_oauth";
++pub const NATIVE_COOKIE: &str = "sn_oauth_native";
+ pub const COOKIE_PATH: &str = "/api/client/auth/oauth";
+ pub const REQUEST_TTL_SECONDS: i64 = 600;
+ pub const FINISH_SECONDS: i64 = 300;
+@@ -177,6 +178,32 @@ pub struct OauthStart {
+     pub expires_at: DateTime<Utc>,
+ }
+ 
++#[derive(Serialize)]
++pub struct NativeOauthStart {
++    pub launch_url: String,
++    pub poll_token: String,
++    pub expires_at: DateTime<Utc>,
++}
++
++struct NativeTokens {
++    launch: String,
++    poll: String,
++}
++
++enum StartPurpose<'a> {
++    Login,
++    Link(ClientId, i64),
++    Native(&'a NativeTokens),
++}
++
++fn native_browser(launch: &str) -> String {
++    hex::encode(token_hash(&format!("native-oauth-browser:{launch}")))
++}
++
++fn is_native_token(value: &str) -> bool {
++    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
++}
++
+ #[derive(Debug, Clone, Default, PartialEq, Eq)]
+ pub struct CallbackParams {
+     pub code: Option<String>,
+@@ -189,6 +216,7 @@ pub struct CallbackParams {
+ pub struct CallbackOutcome {
+     pub purpose: Purpose,
+     pub provider: Provider,
++    pub native: bool,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+@@ -289,6 +317,7 @@ struct RequestRow {
+     provider: String,
+     purpose: String,
+     browser_hash: Vec<u8>,
++    native: bool,
+     client_id: Option<i64>,
+     session_id: Option<i64>,
+     referral: Option<String>,
+@@ -306,7 +335,7 @@ struct RequestRow {
+     read_at: DateTime<Utc>,
+ }
+ 
+-const REQUEST_COLUMNS: &str = "id, provider, purpose, browser_hash, client_id, session_id, referral, utm, status, \
++const REQUEST_COLUMNS: &str = "id, provider, purpose, browser_hash, native_poll_hash IS NOT NULL AS native, client_id, session_id, referral, utm, status, \
+      result_client_id, created_client, error_code, error_text, ip, claims, expires_at, exchange_at, finished_at, \
+      clock_timestamp() AS read_at";
+ 
+@@ -721,12 +750,16 @@ impl<'a> OauthOps<'a> {
+     async fn begin(
+         &self,
+         provider: Provider,
+-        purpose: Purpose,
+-        owner: Option<(ClientId, i64)>,
++        flow: StartPurpose<'_>,
+         referral: Option<String>,
+         utm: Option<String>,
+         meta: &RequestMeta,
+     ) -> ServiceResult<OauthStart> {
++        let (purpose, owner, native) = match flow {
++            StartPurpose::Login => (Purpose::Login, None, None),
++            StartPurpose::Link(client, session) => (Purpose::Link, Some((client, session)), None),
++            StartPurpose::Native(tokens) => (Purpose::Login, None, Some(tokens)),
++        };
+         if !self.availability().has(provider) {
+             return Err(not_configured(provider));
+         }
+@@ -742,7 +775,7 @@ impl<'a> OauthOps<'a> {
+         }
+         .ok_or_else(|| not_configured(provider))?;
+         let state = random_hex();
+-        let browser = random_hex();
++        let browser = native.map_or_else(random_hex, |tokens| native_browser(&tokens.launch));
+         let endpoints = self.services.oauth_endpoints();
+         let redirect_uri = Self::redirect_uri(&base, provider);
+         let url = protocol::authorize_url(&AuthorizeRequest {
+@@ -758,8 +791,9 @@ impl<'a> OauthOps<'a> {
+         let expires_at = now + Duration::seconds(REQUEST_TTL_SECONDS);
+         let mut conn = self.services.store().conn().await?;
+         sqlx::query(
+-            "INSERT INTO oauth_requests (provider, purpose, state_hash, browser_hash, client_id, session_id, referral, utm, ip, user_agent, created_at, expires_at) \
+-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
++            "INSERT INTO oauth_requests (provider, purpose, state_hash, browser_hash, client_id, session_id, referral, utm, ip, user_agent, created_at, expires_at, \
++                native_launch_hash, native_poll_hash, native_authorize_url) \
++             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+         )
+         .bind(provider.as_str())
+         .bind(purpose.as_str())
+@@ -773,6 +807,9 @@ impl<'a> OauthOps<'a> {
+         .bind(&meta.user_agent)
+         .bind(now)
+         .bind(expires_at)
++        .bind(native.map(|tokens| token_hash(&tokens.launch)))
++        .bind(native.map(|tokens| token_hash(&tokens.poll)))
++        .bind(native.map(|_| &url))
+         .execute(conn.conn())
+         .await?;
+         sqlx::query("DELETE FROM oauth_requests WHERE expires_at < $1")
+@@ -817,8 +854,7 @@ impl<'a> OauthOps<'a> {
+         }
+         self.begin(
+             provider,
+-            Purpose::Login,
+-            None,
++            StartPurpose::Login,
+             referral.and_then(referral_code),
+             site_param(utm),
+             meta,
+@@ -826,6 +862,91 @@ impl<'a> OauthOps<'a> {
+         .await
+     }
+ 
++    pub fn native_available(&self) -> bool {
++        let oauth = self.availability();
++        self.services.modules().is_enabled(ModuleId::OauthNative) && (oauth.google || oauth.yandex)
++    }
++
++    pub async fn start_native_login(
++        &self,
++        provider: Provider,
++        meta: &RequestMeta,
++    ) -> ServiceResult<NativeOauthStart> {
++        if !self.native_available() || !matches!(provider, Provider::Google | Provider::Yandex) {
++            return Err(not_configured(provider));
++        }
++        let tokens = NativeTokens {
++            launch: random_hex(),
++            poll: random_hex(),
++        };
++        let start = self
++            .begin(provider, StartPurpose::Native(&tokens), None, None, meta)
++            .await?;
++        Ok(NativeOauthStart {
++            launch_url: format!("/api/client/auth/oauth/native/launch#{}", tokens.launch),
++            poll_token: tokens.poll,
++            expires_at: start.expires_at,
++        })
++    }
++
++    pub async fn launch_native(&self, ticket: &str) -> ServiceResult<OauthStart> {
++        if !self.native_available() || !is_native_token(ticket) {
++            return Err(no_request());
++        }
++        let mut conn = self.services.store().conn().await?;
++        let (url, expires_at): (String, DateTime<Utc>) = sqlx::query_as(
++            "WITH launch AS (SELECT id, native_authorize_url FROM oauth_requests \
++                 WHERE native_launch_hash = $1 AND status = 'pending' AND expires_at > $2 FOR UPDATE) \
++             UPDATE oauth_requests AS request SET native_launch_hash = NULL, native_authorize_url = NULL \
++             FROM launch WHERE request.id = launch.id RETURNING launch.native_authorize_url, request.expires_at",
++        )
++        .bind(token_hash(ticket))
++        .bind(self.services.now())
++        .fetch_optional(conn.conn())
++        .await?
++        .ok_or_else(no_request)?;
++        Ok(OauthStart {
++            url,
++            browser: native_browser(ticket),
++            expires_at,
++        })
++    }
++
++    pub async fn poll_native(
++        &self,
++        token: &str,
++        meta: &RequestMeta,
++    ) -> ServiceResult<Option<OauthFinish>> {
++        if !self.native_available() || !is_native_token(token) {
++            return Err(no_request());
++        }
++        self.services
++            .limits()
++            .hit_ip(rules::OAUTH_NATIVE_POLL_IP, meta.ip.as_deref())
++            .await?;
++        let hash = token_hash(token);
++        let request: Option<(String, DateTime<Utc>)> = {
++            let mut conn = self.services.store().conn().await?;
++            sqlx::query_as(
++                "SELECT status, expires_at FROM oauth_requests WHERE native_poll_hash = $1",
++            )
++            .bind(&hash)
++            .fetch_optional(conn.conn())
++            .await?
++        };
++        let (status, expires_at) = request.ok_or_else(no_request)?;
++        if expires_at <= self.services.now() {
++            return Err(ServiceError::rejected(
++                "oauth.expired",
++                "Время на вход вышло. Начните вход заново.",
++            ));
++        }
++        if matches!(status.as_str(), "pending" | "exchanging") {
++            return Ok(None);
++        }
++        self.finish_for(&hash, true, meta, None).await.map(Some)
++    }
++
+     pub async fn start_link(
+         &self,
+         principal: &ClientPrincipal,
+@@ -855,8 +976,7 @@ impl<'a> OauthOps<'a> {
+         }
+         self.begin(
+             provider,
+-            Purpose::Link,
+-            Some((principal.client_id, session)),
++            StartPurpose::Link(principal.client_id, session),
+             None,
+             None,
+             meta,
+@@ -869,16 +989,33 @@ impl<'a> OauthOps<'a> {
+         provider: Provider,
+         params: &CallbackParams,
+         browser: Option<&str>,
++    ) -> ServiceResult<CallbackOutcome> {
++        self.callback_with_native(provider, params, browser, None)
++            .await
++    }
++
++    pub async fn callback_with_native(
++        &self,
++        provider: Provider,
++        params: &CallbackParams,
++        browser: Option<&str>,
++        native_browser: Option<&str>,
+     ) -> ServiceResult<CallbackOutcome> {
+         let services = self.services.clone();
+         let params = params.clone();
+         let browser = browser.map(str::to_string);
++        let native_browser = native_browser.map(str::to_string);
+         let work = services.pause_gate().join();
+         detached(async move {
+             let _work = work;
+             services
+                 .oauth()
+-                .returned(provider, &params, browser.as_deref())
++                .returned(
++                    provider,
++                    &params,
++                    browser.as_deref(),
++                    native_browser.as_deref(),
++                )
+                 .await
+         })
+         .await
+@@ -889,10 +1026,12 @@ impl<'a> OauthOps<'a> {
+         provider: Provider,
+         params: &CallbackParams,
+         browser: Option<&str>,
++        native_browser: Option<&str>,
+     ) -> ServiceResult<CallbackOutcome> {
+         let fallback = CallbackOutcome {
+             purpose: Purpose::Login,
+             provider,
++            native: false,
+         };
+         let Some(state) = params
+             .state
+@@ -917,8 +1056,13 @@ impl<'a> OauthOps<'a> {
+         let outcome = CallbackOutcome {
+             purpose: row.purpose(),
+             provider,
++            native: row.native,
+         };
+-        let Some(browser) = browser
++        if row.native && (!self.native_available() || !self.availability().has(provider)) {
++            return Ok(outcome);
++        }
++        let cookie = if row.native { native_browser } else { browser };
++        let Some(browser) = cookie
+             .map(str::trim)
+             .filter(|b| same(&token_hash(b), &row.browser_hash))
+         else {
+@@ -1413,14 +1557,25 @@ impl<'a> OauthOps<'a> {
+         let Some(browser) = browser.map(str::trim).filter(|b| !b.is_empty()) else {
+             return Err(no_request());
+         };
++        self.finish_for(&token_hash(browser), false, meta, captcha)
++            .await
++    }
++
++    async fn finish_for(
++        &self,
++        hash: &[u8],
++        native: bool,
++        meta: &RequestMeta,
++        captcha: Option<&str>,
++    ) -> ServiceResult<OauthFinish> {
+         self.services
+             .limits()
+             .hit_ip(rules::OAUTH_FINISH_IP, meta.ip.as_deref())
+             .await?;
+-        self.await_exchange(browser, EXCHANGE_WAIT).await?;
++        self.await_exchange(hash, native, EXCHANGE_WAIT).await?;
+         let mut human = false;
+         loop {
+-            match self.finish_once(browser, meta, human).await? {
++            match self.finish_once(hash, native, meta, human).await? {
+                 Ok(finish) => return Ok(finish),
+                 Err(refusal) => {
+                     site_signup::over_limit(self.services, refusal, captcha, meta).await?;
+@@ -1430,21 +1585,27 @@ impl<'a> OauthOps<'a> {
+         }
+     }
+ 
+-    async fn exchanging(&self, browser: &str) -> ServiceResult<bool> {
++    async fn exchanging(&self, hash: &[u8], native: bool) -> ServiceResult<bool> {
+         let mut conn = self.services.store().conn().await?;
+         let row: Option<RequestRow> = sqlx::query_as(&format!(
+-            "SELECT {REQUEST_COLUMNS} FROM oauth_requests WHERE browser_hash = $1 ORDER BY id DESC LIMIT 1"
++            "SELECT {REQUEST_COLUMNS} FROM oauth_requests WHERE CASE WHEN $2 THEN native_poll_hash = $1 ELSE browser_hash = $1 AND native_poll_hash IS NULL END ORDER BY id DESC LIMIT 1"
+         ))
+-        .bind(token_hash(browser))
++        .bind(hash)
++        .bind(native)
+         .fetch_optional(conn.conn())
+         .await?;
+         Ok(row.is_some_and(|row| row.exchanging()))
+     }
+ 
+-    async fn await_exchange(&self, browser: &str, patience: Pause) -> ServiceResult<()> {
++    async fn await_exchange(
++        &self,
++        hash: &[u8],
++        native: bool,
++        patience: Pause,
++    ) -> ServiceResult<()> {
+         let deadline = Instant::now() + patience;
+         loop {
+-            match self.exchanging(browser).await {
++            match self.exchanging(hash, native).await {
+                 Ok(false) => return Ok(()),
+                 Ok(true) if Instant::now() >= deadline => return Err(unfinished()),
+                 Err(err) if Instant::now() >= deadline => return Err(err),
+@@ -1455,22 +1616,27 @@ impl<'a> OauthOps<'a> {
+ 
+     async fn finish_once(
+         &self,
+-        browser: &str,
++        hash: &[u8],
++        native: bool,
+         meta: &RequestMeta,
+         human: bool,
+     ) -> ServiceResult<Result<OauthFinish, signups::Refusal>> {
+         let now = self.services.now();
+         let mut tx = self.services.store().begin().await?;
+         let row: Option<RequestRow> = sqlx::query_as(&format!(
+-            "SELECT {REQUEST_COLUMNS} FROM oauth_requests WHERE browser_hash = $1 ORDER BY id DESC LIMIT 1 FOR UPDATE"
++            "SELECT {REQUEST_COLUMNS} FROM oauth_requests WHERE CASE WHEN $2 THEN native_poll_hash = $1 ELSE browser_hash = $1 AND native_poll_hash IS NULL END ORDER BY id DESC LIMIT 1 FOR UPDATE"
+         ))
+-        .bind(token_hash(browser))
++        .bind(hash)
++        .bind(native)
+         .fetch_optional(tx.conn())
+         .await?;
+         let Some(mut row) = row else {
+             return Err(no_request());
+         };
+         let provider = row.provider().ok_or_else(no_request)?;
++        if native && (!self.native_available() || !self.availability().has(provider)) {
++            return Err(not_configured(provider));
++        }
+         if row.exchanging() {
+             return Err(unfinished());
+         }
+diff --git a/crates/sn-store/src/db.rs b/crates/sn-store/src/db.rs
+index 2ee2c66562bd37844735570c474ec12850c1b16e..61ef33d7281dc5444089d2870377723216125c70 100644
+--- a/crates/sn-store/src/db.rs
++++ b/crates/sn-store/src/db.rs
+@@ -121,22 +121,43 @@ impl Store {
+ 
+     pub async fn migrate(&self) -> StoreResult<()> {
+         self.adopt_multibot_history().await?;
++        let rowny = self
++            .adopt_migration_history(&crate::rowny_schema::LEGACY_HISTORY)
++            .await?;
++        if !rowny.is_empty() {
++            tracing::info!(versions = ?rowny, "история миграций Rowny перенесена из журнала RW System");
++        }
+         crate::MIGRATOR.run(&self.pool).await?;
++        crate::rowny_schema::migrate(&self.pool).await?;
+         Ok(())
+     }
+ 
+     async fn adopt_multibot_history(&self) -> StoreResult<u64> {
++        let removed = self.adopt_migration_history(&MULTIBOT_HISTORY).await?;
++        if !removed.is_empty() {
++            tracing::info!(
++                versions = ?removed,
++                "история миграций сборки мультибота принята: её таблицы и данные останутся, официальные миграции продолжат с 0760"
++            );
++        }
++        Ok(removed.len() as u64)
++    }
++
++    async fn adopt_migration_history(
++        &self,
++        history: &[(i64, &str, &str)],
++    ) -> StoreResult<Vec<i64>> {
+         let known: Option<String> =
+             sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
+                 .fetch_one(&self.pool)
+                 .await?;
+         if known.is_none() {
+-            return Ok(0);
++            return Ok(Vec::new());
+         }
+-        let mut versions = Vec::with_capacity(MULTIBOT_HISTORY.len());
+-        let mut descriptions = Vec::with_capacity(MULTIBOT_HISTORY.len());
+-        let mut checksums = Vec::with_capacity(MULTIBOT_HISTORY.len());
+-        for (version, description, checksum) in MULTIBOT_HISTORY {
++        let mut versions = Vec::with_capacity(history.len());
++        let mut descriptions = Vec::with_capacity(history.len());
++        let mut checksums = Vec::with_capacity(history.len());
++        for &(version, description, checksum) in history {
+             versions.push(version);
+             descriptions.push(description.to_string());
+             checksums.push(checksum.to_string());
+@@ -153,13 +174,7 @@ impl Store {
+         .bind(&checksums)
+         .fetch_all(&self.pool)
+         .await?;
+-        if !removed.is_empty() {
+-            tracing::info!(
+-                versions = ?removed,
+-                "история миграций сборки мультибота принята: её таблицы и данные останутся, официальные миграции продолжат с 0760"
+-            );
+-        }
+-        Ok(removed.len() as u64)
++        Ok(removed)
+     }
+ 
+     pub async fn pending_migrations(&self) -> StoreResult<usize> {
+diff --git a/crates/sn-store/src/lib.rs b/crates/sn-store/src/lib.rs
+index 26ac1255688487cff24dd0ff15da9285df895c67..ca235bcc74251957a07ab5dd1101db046c70e19b 100644
+--- a/crates/sn-store/src/lib.rs
++++ b/crates/sn-store/src/lib.rs
+@@ -22,3 +22,4 @@ pub use error::{StoreError, StoreResult};
+ pub use repo::*;
+ 
+ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
++mod rowny_schema;
+diff --git a/crates/sn-store/src/rowny_schema.rs b/crates/sn-store/src/rowny_schema.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6efa2b3e0339607add4dd86bac5df1b3b5f58197
+--- /dev/null
++++ b/crates/sn-store/src/rowny_schema.rs
+@@ -0,0 +1,147 @@
++use crate::error::StoreResult;
++use sqlx::PgPool;
++
++// Exact fingerprints of the original SQL files, including the line endings of
++// the Windows builds. A reused upstream version or unknown checksum stays put.
++pub(crate) const LEGACY_HISTORY: [(i64, &str, &str); 5] = [
++    (
++        1070,
++        "native oauth",
++        "a5b11fe160ab8f1e954ca26d5c06e7c048d36e173bbc1f2efc712482550dd2f01df5dbf97f7e58844f2d855f23d206bc",
++    ),
++    (
++        1070,
++        "native oauth",
++        "f47036f3b47e4691269f577d15e7410b3f07dd4fb37c70c3c63d115893df5f8733f860f4274384f0aa2444c7f13211e8",
++    ),
++    (
++        1070,
++        "native oauth",
++        "a34e4f786347848d89dcdfc29f81cfdd2963dfe32280eba0b34c0c56a9509ddbfebcb55f36d3a2ad6910ac0c62ac4002",
++    ),
++    (
++        1080,
++        "app notifications",
++        "793a4320ebfe928d6d1525ce9b88f29b0c56332198facd02efa846d96886cb0bc6155328015734123a90d584ec144ed1",
++    ),
++    (
++        1080,
++        "app notifications",
++        "25f2a75a6db70101ae8db32c0157af368b513444cffb49adab21fc5b06a59f6692b46fe9d35d56c5b13235097d883151",
++    ),
++];
++
++pub(crate) async fn migrate(pool: &PgPool) -> StoreResult<()> {
++    let mut tx = pool.begin().await?;
++    // This lock only coordinates Rowny schema changes. The stock migrator has its own lock.
++    sqlx::query("SELECT pg_advisory_xact_lock(5931051886170751233)")
++        .execute(&mut *tx)
++        .await?;
++    sqlx::query("CREATE TABLE IF NOT EXISTS rowny_schema_migrations (version INTEGER PRIMARY KEY)")
++        .execute(&mut *tx)
++        .await?;
++    let added =
++        sqlx::query("INSERT INTO rowny_schema_migrations VALUES (1) ON CONFLICT DO NOTHING")
++            .execute(&mut *tx)
++            .await?;
++    if added.rows_affected() != 0 {
++        sqlx::Executor::execute(&mut *tx, sqlx::raw_sql(include_str!("rowny_schema_v1.sql")))
++            .await?;
++    }
++    tx.commit().await?;
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{MIGRATOR, testing::empty_test_store};
++    use sqlx::migrate::Migrator;
++    use std::borrow::Cow;
++
++    fn official_through(version: i64) -> Migrator {
++        Migrator {
++            migrations: Cow::Owned(
++                MIGRATOR
++                    .iter()
++                    .filter(|m| m.version <= version)
++                    .cloned()
++                    .collect(),
++            ),
++            ignore_missing: false,
++            locking: true,
++            no_tx: false,
++        }
++    }
++
++    #[tokio::test]
++    async fn rowny_schema_preserves_old_data_and_uses_separate_history() {
++        let Some(db) = empty_test_store().await else {
++            return;
++        };
++        let pool = db.store.pool();
++        official_through(1060).run(pool).await.unwrap();
++        sqlx::raw_sql(include_str!("rowny_schema_v1.sql"))
++            .execute(pool)
++            .await
++            .unwrap();
++        for &(version, name, sum) in [&LEGACY_HISTORY[0], &LEGACY_HISTORY[3]] {
++            sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES ($1, $2, true, decode($3, 'hex'), 0)")
++                .bind(version).bind(name).bind(sum).execute(pool).await.unwrap();
++        }
++        sqlx::query("INSERT INTO app_notifications (request_id, title, body) VALUES (gen_random_uuid(), 'Статус', 'Новости')")
++            .execute(pool).await.unwrap();
++        sqlx::query("INSERT INTO module_states (module, enabled) VALUES ('oauth_native', true)")
++            .execute(pool)
++            .await
++            .unwrap();
++        db.store.migrate().await.unwrap();
++        db.store.migrate().await.unwrap();
++        let title: String = sqlx::query_scalar("SELECT title FROM app_notifications")
++            .fetch_one(pool)
++            .await
++            .unwrap();
++        assert_eq!(title, "Статус");
++        let enabled: bool =
++            sqlx::query_scalar("SELECT enabled FROM module_states WHERE module = 'oauth_native'")
++                .fetch_one(pool)
++                .await
++                .unwrap();
++        assert!(enabled);
++        let local: Vec<i32> = sqlx::query_scalar("SELECT version FROM rowny_schema_migrations")
++            .fetch_all(pool)
++            .await
++            .unwrap();
++        assert_eq!(local, vec![1]);
++        let official: Vec<i64> =
++            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
++                .fetch_all(pool)
++                .await
++                .unwrap();
++        assert_eq!(
++            official,
++            MIGRATOR.iter().map(|m| m.version).collect::<Vec<_>>()
++        );
++        db.cleanup().await;
++    }
++
++    #[tokio::test]
++    async fn rowny_schema_leaves_unknown_migrations_for_sqlx_to_reject() {
++        let Some(db) = empty_test_store().await else {
++            return;
++        };
++        let pool = db.store.pool();
++        official_through(1060).run(pool).await.unwrap();
++        sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES (1070, 'native oauth', true, decode('ab', 'hex'), 0)")
++            .execute(pool).await.unwrap();
++        assert!(db.store.migrate().await.is_err());
++        let checksum: String = sqlx::query_scalar(
++            "SELECT encode(checksum, 'hex') FROM _sqlx_migrations WHERE version = 1070",
++        )
++        .fetch_one(pool)
++        .await
++        .unwrap();
++        assert_eq!(checksum, "ab");
++        db.cleanup().await;
++    }
++}
+diff --git a/crates/sn-store/src/rowny_schema_v1.sql b/crates/sn-store/src/rowny_schema_v1.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd1828274c51a3eaa2e2e27d8f38d8306ad93242
+--- /dev/null
++++ b/crates/sn-store/src/rowny_schema_v1.sql
+@@ -0,0 +1,17 @@
++ALTER TABLE oauth_requests
++    ADD COLUMN IF NOT EXISTS native_launch_hash BYTEA,
++    ADD COLUMN IF NOT EXISTS native_poll_hash BYTEA,
++    ADD COLUMN IF NOT EXISTS native_authorize_url TEXT;
++
++CREATE UNIQUE INDEX IF NOT EXISTS oauth_requests_native_launch ON oauth_requests (native_launch_hash)
++    WHERE native_launch_hash IS NOT NULL;
++CREATE UNIQUE INDEX IF NOT EXISTS oauth_requests_native_poll ON oauth_requests (native_poll_hash)
++    WHERE native_poll_hash IS NOT NULL;
++
++CREATE TABLE IF NOT EXISTS app_notifications (
++    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    request_id UUID NOT NULL UNIQUE,
++    title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 80),
++    body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 600),
++    published_at TIMESTAMPTZ NOT NULL DEFAULT now()
++);
+diff --git a/docs/APP-NOTIFICATIONS.md b/docs/APP-NOTIFICATIONS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..dacf7fb2eca923228aa8138eeffcafca0feb498c
+--- /dev/null
++++ b/docs/APP-NOTIFICATIONS.md
+@@ -0,0 +1,7 @@
++# Уведомления Rowny VPN
++
++После установки сборки RW System с этой доработкой откройте «Модули» → «Уведомления Rowny VPN» и включите модуль. Заполните заголовок и текст, затем нажмите «Опубликовать для всех». Для открытия страницы требуется право «Модули», для публикации и истории — право «Маркетинг».
++
++Объявление получают вошедшие в приложение пользователи, в том числе без активной подписки. Клиент загружает последние 40 объявлений при открытии приложения, входе в кабинет и в ходе штатной фоновой синхронизации, запланированной примерно раз в час. Android может отложить фоновый запуск. Сообщение сохраняется в приложении и появляется в системной шторке, если пользователь разрешил уведомления и включил «Сообщения Rowny VPN» в настройках приложения. Нажатие открывает «Сообщения» в Rowny VPN.
++
++Модуль включается в самой RW System и использует её клиентскую сессию. Для доставки подходят устройства без Google Play Services. Модуль не требует Firebase, Telegram-бота или собственного сервиса отправки. Архив прочитанных сообщений хранится в приложении. Выключение модуля останавливает новые загрузки, уже доставленные сообщения остаются доступны.
+diff --git a/docs/NATIVE-OAUTH.md b/docs/NATIVE-OAUTH.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..86324af3d0818f392ef3085ee00b0a7533ed9797
+--- /dev/null
++++ b/docs/NATIVE-OAUTH.md
+@@ -0,0 +1,11 @@
++# Вход через Google и Яндекс в Rowny VPN
++
++Встроенный модуль «Вход в приложение через Google и Яндекс» рассчитан на Rowny VPN 1.2.22 и новее.
++
++1. Выпустите сборку в отдельном канале Rowny для RW System и обновите панель штатным updater. [Подготовка канала и обновлений](../contrib/rowny-update/README.md)
++2. В админке в разделе «Модули» включите «Вход в приложение через Google и Яндекс». Провайдеры берутся из уже настроенного модуля «Вход через Google, Apple и Яндекс». Адреса обратного вызова и ключи провайдеров остаются прежними.
++3. Откройте Rowny VPN. Появятся кнопки настроенных провайдеров. После подтверждения в браузере кнопка «Вернуться в Rowny VPN» откроет приложение. Можно вернуться и системной кнопкой «Назад».
++
++Модуль по умолчанию выключен. Выключение ограничивает только вход из приложения и не затрагивает вход на сайте. Внешний ZIP-модуль не может выдать клиентскую сессию через публичный API модулей. Для этого используется встроенный сервис входа RW System с прежней проверкой 2FA.
++
++Для входа Android хранит отдельный секрет завершения только в памяти. Браузер получает одноразовый билет запуска и отдельную HttpOnly cookie. Сессия выдаётся по секрету завершения один раз, а обратная ссылка в приложение не содержит токена. При запросе CAPTCHA новый аккаунт можно создать в веб-кабинете. Экран CAPTCHA для этого сценария в Android пока отсутствует.
+diff --git a/web/src/admin/modules/AppNotifications.tsx b/web/src/admin/modules/AppNotifications.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7e936f7f1aec123a6782f57ad6d71e71c9800c2
+--- /dev/null
++++ b/web/src/admin/modules/AppNotifications.tsx
+@@ -0,0 +1,98 @@
++import { useEffect, useRef, useState, type FormEvent } from 'react';
++import { api, ApiError } from '../../lib/api';
++
++const ENDPOINT = '/api/admin/m/app_notifications/messages';
++
++type Message = { id: number; title: string; body: string; published_at: string };
++type Draft = { title: string; body: string; request_id: string };
++
++export function AppNotifications({ canPublish }: { canPublish: boolean }) {
++  const [title, setTitle] = useState('');
++  const [body, setBody] = useState('');
++  const [messages, setMessages] = useState<Message[] | null>(null);
++  const [historyError, setHistoryError] = useState(false);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState('');
++  const [status, setStatus] = useState('');
++  const draft = useRef<Draft | null>(null);
++  const sending = useRef(false);
++
++  useEffect(() => {
++    if (!canPublish) return;
++    let active = true;
++    api<{ items: Message[] }>(ENDPOINT).then(
++      (data) => {
++        if (active) setMessages((old) => old ?? data.items);
++      },
++      () => {
++        if (active) setHistoryError(true);
++      },
++    );
++    return () => { active = false; };
++  }, [canPublish]);
++
++  const publish = async (event: FormEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    const text = { title: title.trim(), body: body.trim() };
++    if (!canPublish || sending.current || !text.title || !text.body) return;
++    sending.current = true;
++    setBusy(true);
++    setError('');
++    setStatus('');
++    try {
++      if (draft.current?.title !== text.title || draft.current?.body !== text.body) {
++        draft.current = { ...text, request_id: crypto.randomUUID() };
++      }
++      const message = await api<Message>(ENDPOINT, { method: 'POST', body: draft.current });
++      setMessages((old) => [message, ...(old ?? []).filter((item) => item.id !== message.id)].slice(0, 40));
++      setTitle('');
++      setBody('');
++      draft.current = null;
++      setStatus('Объявление опубликовано. Пользователи получат его при синхронизации приложения.');
++    } catch (failure) {
++      setError(failure instanceof ApiError ? failure.message : 'Не удалось подтвердить публикацию. Повторите отправку с тем же текстом.');
++    } finally {
++      sending.current = false;
++      setBusy(false);
++    }
++  };
++
++  if (!canPublish) return <p className="muted">Для публикации и просмотра истории нужно право «Маркетинг».</p>;
++
++  return (
++    <>
++      <form className="card md-form" onSubmit={(event) => void publish(event)} aria-labelledby="app-notice-heading">
++        <h2 className="section-title" id="app-notice-heading">Новое объявление</h2>
++        <p className="muted">Получатели — все вошедшие в Rowny VPN пользователи. Объявление появится в разделе «Сообщения».</p>
++        <label className="field">
++          <span>Заголовок</span>
++          <input value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={80} disabled={busy} />
++        </label>
++        <label className="field">
++          <span>Текст объявления</span>
++          <textarea value={body} onChange={(event) => setBody(event.target.value)} required maxLength={600} rows={4} disabled={busy} />
++        </label>
++        <div className="md-actions">
++          <button type="submit" className="btn btn-main" disabled={busy || !title.trim() || !body.trim()}>
++            {busy ? 'Публикуем…' : 'Опубликовать для всех'}
++          </button>
++        </div>
++        {error && <p className="err" role="alert">{error}</p>}
++        {status && <p className="muted" role="status">{status}</p>}
++      </form>
++      <section className="card md-form" aria-labelledby="app-notice-history">
++        <h2 className="section-title" id="app-notice-history">Последние объявления</h2>
++        {historyError && <p className="err" role="alert">Не удалось загрузить историю. Обновите страницу, чтобы повторить.</p>}
++        {messages === null && !historyError && <p className="muted">Загружаем…</p>}
++        {messages?.length === 0 && <p className="muted">Объявлений пока нет.</p>}
++        {messages?.map((message) => (
++          <article key={message.id} className="md-oauth-part">
++            <h3>{message.title}</h3>
++            <time className="muted" dateTime={message.published_at}>{new Date(message.published_at).toLocaleString('ru-RU')}</time>
++            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message.body}</p>
++          </article>
++        ))}
++      </section>
++    </>
++  );
++}
+diff --git a/web/src/admin/modules/ModulePage.tsx b/web/src/admin/modules/ModulePage.tsx
+index f6af5b8dc7e06a3de228169b3b3a97e7ed94928b..8b04dc3a0b2739ebe7c53ffbe1aba35cf662874a 100644
+--- a/web/src/admin/modules/ModulePage.tsx
++++ b/web/src/admin/modules/ModulePage.tsx
+@@ -8,6 +8,7 @@ import { changedConfig, initialValues, missingRequired, SchemaFields, type Field
+ import { Switch } from '../ui';
+ import { AiModelField } from './AiModelField';
+ import { AiUsage } from './AiUsage';
++import { AppNotifications } from './AppNotifications';
+ import type { ModuleConfig, ModulesData, ModuleView } from './model';
+ import { OauthSetup } from './OauthSetup';
+ import '../form.css';
+@@ -23,7 +24,7 @@ const OWN_SCREENS: Record<string, string> = { promolinks: 'Промо-ссылк
+ 
+ export function ModulePage() {
+   const { id = '' } = useParams();
+-  const { reload, me } = useSession();
++  const { reload, me, can } = useSession();
+   const [view, setView] = useState<ModuleView | null>(null);
+   const [cfg, setCfg] = useState<ModuleConfig | null>(null);
+   const [values, setValues] = useState<FieldValues>({});
+@@ -185,7 +186,9 @@ export function ModulePage() {
+         </Link>
+       ) : null}
+       {view.info.id === 'oauth' ? <OauthSetup /> : null}
+-      {cfg.schema.length === 0 ? (
++      {view.info.id === 'app_notifications' ? (
++        view.active && <AppNotifications canPublish={can('marketing')} />
++      ) : cfg.schema.length === 0 ? (
+         <section className="card card-pad">
+           <p className="muted">{section ? `Настройки и список — в разделе «${section}».` : 'Своих настроек у модуля нет: он работает сам там, где указано выше.'}</p>
+         </section>
