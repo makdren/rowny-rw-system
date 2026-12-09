@@ -34,6 +34,71 @@ def git(repo, *args):
     return run("git", *args, cwd=repo, read=True).stdout.strip()
 
 
+def extend_module_catalog(path):
+    """Merge Rowny's modules when upstream also appends to module.rs."""
+    text = path.read_text(encoding="utf-8")
+    additions = {
+        "OauthNative": (
+            "Site", "Вход в приложение через Google и Яндекс",
+            "Завершает вход из браузера в Rowny VPN. Использует настройки действующего модуля входа.",
+            "Приложение Rowny VPN", "oauth_native",
+        ),
+        "AppNotifications": (
+            "Marketing", "Уведомления Rowny VPN",
+            "Публикует объявления для пользователей приложения Rowny VPN.",
+            "Админка · приложение Rowny VPN", "app_notifications",
+        ),
+    }
+    for variant in additions:
+        if not re.search(rf"(?m)^\s*{variant},$", text):
+            enum_start = text.index("pub enum ModuleId {")
+            enum_end = text.index("\n}", enum_start)
+            text = text[:enum_end] + f"\n    {variant}," + text[enum_end:]
+
+    catalog_start = text.index("pub static CATALOG:")
+    catalog_end = text.index("\n];", catalog_start)
+    catalog = text[catalog_start:catalog_end]
+    for variant, (group, title, description, where, _) in additions.items():
+        if f"ModuleId::{variant}," not in catalog:
+            catalog += (
+                f"\n    info(\n        ModuleId::{variant},\n"
+                f"        ModuleGroup::{group},\n"
+                f"        \"{title}\",\n"
+                f"        \"{description}\",\n"
+                f"        \"{where}\",\n"
+                "        false,\n    ),"
+            )
+    # Catalog entries include ModuleInfo struct literals; count top-level entries by
+    # the module identifiers, whose number is also the enum's stable ordinal count.
+    count = len(re.findall(r"ModuleId::\w+,", catalog))
+    declared = re.search(r"(pub static CATALOG: \[ModuleInfo; )\d+(\] = \[)", catalog)
+    if not declared:
+        raise ValueError("Не найден размер каталога модулей RW System.")
+    catalog = catalog[:declared.start()] + declared.group(1) + str(count) + declared.group(2) + catalog[declared.end():]
+    text = text[:catalog_start] + catalog + text[catalog_end:]
+
+    all_start = text.index("pub const ALL: [ModuleId;")
+    all_end = text.index("\n    ];", all_start)
+    all_block = text[all_start:all_end]
+    for variant in additions:
+        if f"ModuleId::{variant}," not in all_block:
+            all_block += f"\n        ModuleId::{variant},"
+    count = len(re.findall(r"ModuleId::\w+,", all_block))
+    all_block = re.sub(r"(pub const ALL: \[ModuleId; )\d+(\] = \[)", rf"\g<1>{count}\g<2>", all_block, count=1)
+    text = text[:all_start] + all_block + text[all_end:]
+
+    anchor = '            ModuleId::TicketFiles => "ticket_files",'
+    if anchor not in text:
+        raise ValueError("Не найдено стабильное место для Rowny в сопоставлении модулей.")
+    mapping = "\n".join(
+        f'            ModuleId::{variant} => "{value}",'
+        for variant, value in ((key, details[4]) for key, details in additions.items())
+        if f'ModuleId::{variant} => ' not in text
+    )
+    text = text.replace(anchor, anchor + ("\n" + mapping if mapping else ""), 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def prepare(repo, ref, patch, worktree):
     source = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if worktree.exists():
@@ -42,7 +107,15 @@ def prepare(repo, ref, patch, worktree):
         raise ValueError(f"Патч не найден: {patch}")
     run("git", "worktree", "add", "--detach", str(worktree), source, cwd=repo)
     if run("git", "apply", "--index", "--3way", str(patch), cwd=worktree, check=False).returncode:
-        raise ValueError(f"Патч требует ручного переноса. Конфликты остались в {worktree}.")
+        module = "crates/sn-domain/src/module.rs"
+        conflicts = git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
+        if conflicts != [module]:
+            raise ValueError(f"Патч требует ручного переноса. Конфликты остались в {worktree}.")
+        # Upstream recently appended its own module in this file. Restore that exact
+        # upstream version, then merge the two Rowny catalog entries structurally.
+        run("git", "checkout", source, "--", module, cwd=worktree)
+        extend_module_catalog(worktree / module)
+        run("git", "add", module, cwd=worktree)
     run(
         "git", "-c", "user.name=Rowny VPN builds", "-c", "user.email=builds@rowny.invalid",
         "commit", "-m", f"Add Rowny features to RW System {source}", cwd=worktree,
