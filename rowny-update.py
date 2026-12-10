@@ -99,6 +99,69 @@ def extend_module_catalog(path):
     path.write_text(text, encoding="utf-8")
 
 
+def extend_catalog_registry(path):
+    text = path.read_text(encoding="utf-8")
+    module_decl = "pub mod app_notifications;"
+    if module_decl not in text:
+        anchor = "pub mod app_api;"
+        if anchor not in text:
+            raise ValueError("Не найдено место для регистрации модуля уведомлений.")
+        text = text.replace(anchor, anchor + "\n" + module_decl, 1)
+
+    oauth = "        Arc::new(oauth::OauthModule),"
+    if "Arc::new(oauth::NativeOauthModule)," not in text:
+        if oauth not in text:
+            raise ValueError("Не найден OAuth-модуль в реестре RW System.")
+        text = text.replace(oauth, oauth + "\n        Arc::new(oauth::NativeOauthModule),", 1)
+    native = "        Arc::new(oauth::NativeOauthModule),"
+    if "Arc::new(app_notifications::AppNotificationsModule)," not in text:
+        text = text.replace(native, native + "\n        Arc::new(app_notifications::AppNotificationsModule),", 1)
+
+    test_anchor = "                ModuleId::Oauth,"
+    tests_start = text.index("#[cfg(test)]")
+    tests = text[tests_start:]
+    if "ModuleId::OauthNative," not in tests:
+        if test_anchor not in tests:
+            raise ValueError("Не найден список ожидаемых модулей в тесте каталога.")
+        tests = tests.replace(
+            test_anchor,
+            test_anchor + "\n                ModuleId::OauthNative,\n                ModuleId::AppNotifications,",
+            1,
+        )
+        text = text[:tests_start] + tests
+    elif "ModuleId::AppNotifications," not in tests:
+        raise ValueError("Проверка каталога содержит только один из модулей Rowny.")
+    path.write_text(text, encoding="utf-8")
+
+
+def extend_module_page(path):
+    text = path.read_text(encoding="utf-8")
+    import_line = "import { AppNotifications } from './AppNotifications';"
+    if import_line not in text:
+        anchor = "import { OauthSetup } from './OauthSetup';"
+        if anchor not in text:
+            raise ValueError("Не найдено место для импорта интерфейса уведомлений.")
+        text = text.replace(anchor, import_line + "\n" + anchor, 1)
+
+    session = "const { reload, me } = useSession();"
+    if session in text:
+        text = text.replace(session, "const { reload, me, can } = useSession();", 1)
+    elif "const { reload, me, can } = useSession();" not in text:
+        raise ValueError("Не найдено получение разрешений администратора модулей.")
+
+    anchor = "      {cfg.schema.length === 0 && INLINE_SCREENS[view.info.id] ? ("
+    if "view.info.id === 'app_notifications' ? (" not in text:
+        if anchor not in text:
+            raise ValueError("Не найдено место для интерфейса модуля уведомлений.")
+        replacement = (
+            "      {view.info.id === 'app_notifications' ? (\n"
+            "        view.active && <AppNotifications canPublish={can('marketing')} />\n"
+            "      ) : cfg.schema.length === 0 && INLINE_SCREENS[view.info.id] ? ("
+        )
+        text = text.replace(anchor, replacement, 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def prepare(repo, ref, patch, worktree):
     source = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if worktree.exists():
@@ -107,15 +170,20 @@ def prepare(repo, ref, patch, worktree):
         raise ValueError(f"Патч не найден: {patch}")
     run("git", "worktree", "add", "--detach", str(worktree), source, cwd=repo)
     if run("git", "apply", "--index", "--3way", str(patch), cwd=worktree, check=False).returncode:
-        module = "crates/sn-domain/src/module.rs"
         conflicts = git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
-        if conflicts != [module]:
+        resolvers = {
+            "crates/sn-domain/src/module.rs": extend_module_catalog,
+            "crates/sn-modules/src/catalog/mod.rs": extend_catalog_registry,
+            "web/src/admin/modules/ModulePage.tsx": extend_module_page,
+        }
+        if not conflicts or any(path not in resolvers for path in conflicts):
             raise ValueError(f"Патч требует ручного переноса. Конфликты остались в {worktree}.")
-        # Upstream recently appended its own module in this file. Restore that exact
-        # upstream version, then merge the two Rowny catalog entries structurally.
-        run("git", "checkout", source, "--", module, cwd=worktree)
-        extend_module_catalog(worktree / module)
-        run("git", "add", module, cwd=worktree)
+        # Restore only conflicted upstream files, then merge Rowny's additions while
+        # retaining modules and UI added by newer upstream commits.
+        for path in conflicts:
+            run("git", "checkout", source, "--", path, cwd=worktree)
+            resolvers[path](worktree / path)
+            run("git", "add", path, cwd=worktree)
     run(
         "git", "-c", "user.name=Rowny VPN builds", "-c", "user.email=builds@rowny.invalid",
         "commit", "-m", f"Add Rowny features to RW System {source}", cwd=worktree,
