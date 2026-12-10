@@ -162,6 +162,17 @@ def extend_module_page(path):
     path.write_text(text, encoding="utf-8")
 
 
+def extend_server_tests(path):
+    text = path.read_text(encoding="utf-8")
+    module_decl = "mod app_notifications;"
+    if module_decl not in text:
+        anchor = "mod app_links;"
+        if anchor not in text:
+            raise ValueError("Не найдено место для тестов уведомлений приложения.")
+        text = text.replace(anchor, anchor + "\n" + module_decl, 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def prepare(repo, ref, patch, worktree):
     source = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if worktree.exists():
@@ -174,6 +185,7 @@ def prepare(repo, ref, patch, worktree):
         resolvers = {
             "crates/sn-domain/src/module.rs": extend_module_catalog,
             "crates/sn-modules/src/catalog/mod.rs": extend_catalog_registry,
+            "crates/sn-server/src/tests.rs": extend_server_tests,
             "web/src/admin/modules/ModulePage.tsx": extend_module_page,
         }
         if not conflicts or any(path not in resolvers for path in conflicts):
